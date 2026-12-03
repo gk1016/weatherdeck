@@ -83,6 +83,16 @@ jobs:
           } > "$cfg"
           raw=$(curl -sS -H "Authorization: token $FORGE_TOKEN" "$API/contents/.gitea/forge-lane.env?ref=main" | python3 -c 'import sys,json,base64;d=json.load(sys.stdin);print(base64.b64decode(d["content"]).decode() if "content" in d else "")' 2>/dev/null || true)
           if [ -n "$raw" ]; then printf '%s\n' "$raw" | grep -E '^[A-Z_]+=' >> "$cfg"; echo "lane config: .gitea/forge-lane.env read"; else echo "lane config: none on main, defaults"; fi
+          # values are free text (spaces, parens, quotes): rewrite as shell-safe assignments, last wins
+          python3 - "$cfg" <<'PY'
+          import sys, shlex
+          p = sys.argv[1]; kv = {}
+          for line in open(p):
+              line = line.rstrip('\n')
+              if '=' in line and line.split('=', 1)[0].isupper():
+                  k, v = line.split('=', 1); kv[k] = v
+          open(p, 'w').write(''.join(f"{k}={shlex.quote(v)}\n" for k, v in kv.items()))
+          PY
           set -a; . "$cfg"; set +a
           say() { python3 -c 'import sys,json;print(json.dumps({"body":sys.argv[1]}))' "$1" | curl -sS -o /dev/null -X POST -H "Authorization: token $FORGE_TOKEN" -H 'Content-Type: application/json' -d @- "$API/issues/$LANE_ISSUE/comments" || true; }
           fail() { echo "skip: $1"; say "code-wave not started - $1 ($RUN_URL)"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 1; }
