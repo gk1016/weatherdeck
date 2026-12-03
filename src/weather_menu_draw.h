@@ -1,0 +1,129 @@
+// edworld — the weather menu as it is drawn: its lines made from the rows' values (make_menu_view) and drawn into a
+// Dear ImGui draw list (draw_menu_view): a dark translucent box, the title, a line a row (its key, its value, its
+// range from the table of settings), the selected row lit, the keys at the bottom. No state and no Windows, so
+// test/render_test.cc draws the same picture the game gets (test/data/render/weather_menu.png).
+#pragma once
+
+#include "weather_presets.h"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <string_view>
+
+namespace edworld
+  {
+  struct menu_line_t
+    {
+    std::string_view label;
+    std::array<char, 48> value{};
+    std::string_view range;
+    bool changed{};  ///< not the value it had when the menu opened
+    };
+
+  inline constexpr std::size_t menu_line_count{weather_row_count + 1u};
+
+  struct menu_view_t
+    {
+    std::array<char, 64> title{};
+    std::array<menu_line_t, menu_line_count> lines{};
+    std::size_t selected{};
+    std::array<char, 48> preset_note{};
+    };
+
+  inline constexpr std::string_view menu_preset_range{"Physical, Clear, Overcast, Storm"};
+  inline constexpr std::string_view menu_hint_rows{"Up/Down: row   Left/Right: change (Shift: more)"};
+  inline constexpr std::string_view menu_hint_keys{"Enter: preset, switch   Backspace: as at opening"};
+
+  ///\brief the menu's lines: `now` the rows' values in use, `at_open` theirs when the menu opened, `selected` the line
+  /// (0 the preset's), `pick` the preset Left/Right chose, `key` menu_key's name, `ranges` each row's range from the
+  /// table of settings
+  [[nodiscard]]
+  inline auto make_menu_view(weather_values_t const & now, weather_values_t const & at_open, std::size_t selected, std::size_t pick,
+                             std::string_view key, std::array<std::string_view, weather_row_count> const & ranges) -> menu_view_t
+    {
+    menu_view_t v{};
+    v.selected = selected < menu_line_count ? selected : 0u;
+    std::format_to_n(v.title.data(), v.title.size() - 1u, "WEATHER   {} closes", key);
+    std::string_view const current{weather_preset_name(now)};
+    std::string_view const picked{weather_presets[pick < weather_presets.size() ? pick : 0u].name};
+    menu_line_t & preset{v.lines[0]};
+    preset.label = "Preset";
+    if(v.selected == 0u)
+      std::format_to_n(preset.value.data(), preset.value.size() - 1u, "< {} >", picked);
+    else
+      std::format_to_n(preset.value.data(), preset.value.size() - 1u, "{}", current);
+    preset.range = menu_preset_range;
+    if(v.selected == 0u and picked != current)
+      {
+      std::format_to_n(v.preset_note.data(), v.preset_note.size() - 1u, "Enter applies it (now {})", current);
+      preset.range = std::string_view{v.preset_note.data()};
+      }
+    for(std::size_t i{}; i != weather_row_count; ++i)
+      {
+      menu_line_t & line{v.lines[i + 1u]};
+      line.label = weather_rows[i].key;
+      if(weather_rows[i].toggle)
+        std::format_to_n(line.value.data(), line.value.size() - 1u, "{}", now[i] > 0.5f ? "on" : "off");
+      else
+        std::format_to_n(line.value.data(), line.value.size() - 1u, "{:.2f}", static_cast<double>(now[i]));
+      line.range = ranges[i];
+      line.changed = std::fabs(now[i] - at_open[i]) > 1e-4f;
+      }
+    return v;
+    }
+
+  ///\brief the menu drawn into `dl` with `font` at `size` pixels, its box's top left corner at (x, y)
+  inline auto draw_menu_view(ImDrawList * dl, ImFont * font, float size, float x, float y, menu_view_t const & v) -> void
+    {
+    auto const colour{[](std::uint32_t rgb, std::uint32_t alpha = 0xffu) -> ImU32
+                        { return IM_COL32((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu, alpha); }};
+    auto const width{[&](std::string_view s) -> float
+                       { return font->CalcTextSizeA(size, FLT_MAX, 0.f, s.data(), s.data() + s.size()).x; }};
+    auto const text{[&](float tx, float ty, std::uint32_t rgb, std::string_view s)
+                      { dl->AddText(font, size, ImVec2{tx, ty}, colour(rgb), s.data(), s.data() + s.size()); }};
+    float const pad{std::round(size * 0.8f)};
+    float const line{std::round(size * 1.4f)};
+    float const gap{std::round(size * 1.5f)};
+    float label_w{}, value_w{}, range_w{};
+    for(menu_line_t const & l: v.lines)
+      {
+      label_w = std::max(label_w, width(l.label));
+      value_w = std::max(value_w, width(std::string_view{l.value.data()}));
+      range_w = std::max(range_w, width(l.range));
+      }
+    value_w = std::max(value_w, width("< Overcast >"));
+    std::string_view const title{v.title.data()};
+    float const inner{std::max({label_w + gap + value_w + gap + range_w, width(title), width(menu_hint_rows), width(menu_hint_keys)})};
+    float const w{std::ceil(inner + 2.f * pad)};
+    float const rows_top{y + pad + line * 1.5f};
+    float const hints_top{rows_top + line * static_cast<float>(menu_line_count) + line * 0.5f};
+    float const h{std::ceil(hints_top + line * 2.f + pad - line * 0.3f - y)};
+    float const round{std::round(size * 0.3f)};
+    dl->AddRectFilled(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x080c12u, 200u), round);
+    dl->AddRect(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x6e8296u, 170u), round, 0, 1.f);
+    text(x + pad, y + pad, 0xe8eef4u, title);
+    dl->AddLine(ImVec2{x + pad, y + pad + line * 1.1f}, ImVec2{x + w - pad, y + pad + line * 1.1f}, colour(0x6e8296u, 140u), 1.f);
+    float const value_x{x + pad + label_w + gap};
+    float const range_x{value_x + value_w + gap};
+    for(std::size_t i{}; i != menu_line_count; ++i)
+      {
+      menu_line_t const & l{v.lines[i]};
+      float const ly{rows_top + line * static_cast<float>(i)};
+      if(i == v.selected)
+        dl->AddRectFilled(ImVec2{x + pad * 0.5f, ly - line * 0.15f}, ImVec2{x + w - pad * 0.5f, ly + line * 0.85f},
+                          colour(0x3c6496u, 200u), round);
+      text(x + pad, ly, i == 0u ? 0xe8eef4u : 0xc8ccd0u, l.label);
+      text(value_x, ly, l.changed ? 0xffd27fu : 0xffffffu, std::string_view{l.value.data()});
+      text(range_x, ly, i == v.selected ? 0xb4bcc4u : 0x8a9098u, l.range);
+      }
+    text(x + pad, hints_top, 0x8a9098u, menu_hint_rows);
+    text(x + pad, hints_top + line, 0x8a9098u, menu_hint_keys);
+    }
+  }  // namespace edworld

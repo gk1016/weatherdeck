@@ -16,7 +16,7 @@ COMMON=$HERE/edplugin_common/tools/wine-common.sh
 . "$COMMON"
 BUILD=$(cd "${1:?build dir}" && pwd)
 SCR=${2:?scratch dir}
-for f in edworld/edworld.dll edworld_eht/edworld_eht.dll test/fake_next.dll test/edworld/test_app.exe test/edworld_eht/test_app.exe test/render_test.exe; do
+for f in edworld/edworld.dll edworld_eht/edworld_eht.dll test/fake_next.dll test/edworld/test_app.exe test/edworld_eht/test_app.exe test/render_test.exe test/weather_test.exe; do
   [[ -f $BUILD/$f ]] || { echo "$0: no $BUILD/$f (build first)" >&2; exit 1; }
 done
 cd "$HERE"
@@ -177,9 +177,24 @@ render_case() {
   [[ $r -eq 0 ]] || rc=1
 }
 
+# the weather menu's presets, menu_key's names, its saving to the ini and its publishing (test/weather_test.cc), no device
+weather_case() {
+  local RUN r
+  RUN=$(wine_common_run_dir "$SCR" weather-test)
+  cp "$BUILD/test/weather_test.exe" "$RUN/"
+  set +e
+  wine_common_run "$RUN" "$RUN/weather.out" -- weather_test.exe scratch
+  r=$?
+  set -e
+  cat "$RUN/weather.out"
+  echo "--- weather: $([[ $r -eq 0 ]] && echo ok || echo FAIL)"
+  [[ $r -eq 0 ]] || rc=1
+}
+
 run_variant edworld
 run_variant edworld_eht
 render_case
+weather_case
 echo "--- tools/doc.sh: the ini's rules and doc/settings.md with no device"
 "$HERE/tools/doc.sh" "$BUILD" "$SCR" || rc=1
 echo "=== overall: $([[ $rc -eq 0 ]] && echo PASSED || echo FAILED)"

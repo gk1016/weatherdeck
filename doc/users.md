@@ -131,6 +131,8 @@ the file edworld writes: empty means the Saved Games folder, and the file then h
 | `clouds_volume` | `1` | clouds with depth you fly through; `0` = the flat layer, lighter for a weaker graphics card |
 | `aurora` | `1` | `1` = an aurora over the night side of a planet whose atmosphere's kind is known, `0` = none |
 | `snow` | `1` | `1` = snow of the air's own gas near you under the clouds of an ammonia or methane planet, `0` = none |
+| `menu` | `1` | the [weather menu](#weather-menu) on `menu_key`; `0` = none, no key read |
+| `menu_key` | `F10` | the key that opens and closes the weather menu: a name (`F1`..`F24`, `A`..`Z`, `0`..`9`, `NUMPAD0`.., `INSERT`, `HOME`, `PAUSE`, ...) or a code (`0x79`) |
 | `build_info` | `3` | edworld's name and version in a corner (in a picture wider than 16:9, of its middle 16:9 part, where the game lays its HUD): `1` top left, `2` top right, `3` bottom right, `4` bottom left, `0` none |
 | `galmap` | `1` | `edworld_eht.dll` only: the names the galaxy map shows, put there for EHT; `0` = off |
 | `shader_catalog` | `1` | `edworld_eht.dll` only: each shader the game creates kept once per build of the game; `0` = none |
@@ -195,6 +197,31 @@ hours its own and the same for every player. In a substorm, every hour or two, i
 for a quarter of an hour. Seen from the ground under a dark sky, through the clouds' gaps, and from orbit over the
 night side. The log has `aurora: the planet of radius ... m has a field of its own ...` once per planet. To see a
 strong one now: `aurora_activity = 7` and `aurora_field = 1` (test settings, [settings.md](settings.md)). Where and why, its colours and how often: [auroras.md](auroras.md).
+
+## Weather menu
+
+`F10` (`menu_key` in the ini) opens a menu over the picture, on the left of the part where the game lays its HUD, and
+closes it again. It changes the weather at once, without a new start of the game:
+
+- **Up/Down** pick a line; **Left/Right** change it, **Shift** with them in larger steps; a switch flips.
+- **Preset**: Left/Right pick one, **Enter** applies it. `Physical` is edworld's defaults, `Clear` no clouds of the
+  kinds (`clouds_physics_intensity 0`), `Overcast` the weather and the clouds strong without storms, `Storm` the same
+  with storms and more haze. The line says `Custom` when the values are no preset's. A preset sets only the menu's
+  lines.
+- The lines below are the settings read while the game runs: `clouds_physics_intensity`, `clouds_weather`,
+  `clouds_cyclones`, `clouds_haze`, `clouds_tint`, `clouds_size_var`, `aurora`, `aurora_gain`, `snow`, `snow_gain`
+  ([settings.md](settings.md)), each with its value and its range; a value changed since the menu opened is yellow.
+  **Enter** flips a switch's line.
+- **Backspace** puts the line back to its value when the menu opened; on the Preset line, every line.
+
+Each change is in the log (`menu: clouds_weather 2`) and written to the ini: the setting's line (commented or not)
+gets the new value, or a line is added at the end; the rest of the file stays as it is. The next start keeps it. A
+change you make in the ini while the game runs still wins, as before.
+
+The keys are read only while the game's window is in front, and the game sees them too: in the menu, the arrow keys
+and Enter also do what the game binds them to. Choose a `menu_key` the game and your other tools do not use (ED-UP
+takes F7, F8 and NumLock). `menu = 0` turns the menu off; nothing is read then. The menu shows also with
+`build_info = 0`.
 
 ## Check that it works
 

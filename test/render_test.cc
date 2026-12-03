@@ -12,7 +12,14 @@
 
 #include "blue_noise.h"
 #include "clouds_values.h"
+#include "panel_math.h"
 #include "snow.h"
+#include "weather_menu_draw.h"
+
+#include "list_font.h"
+
+#include <imgui.h>
+#include <backends/imgui_impl_dx11.h>
 
 #include "clouds3d_ps.h"
 #include "clouds3d_vs.h"
@@ -27,6 +34,12 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+// Dear ImGui's failed check (src/imgui_config.h), as the dll's: said, never an abort
+auto edworld::imgui_check_failed(char const * what, char const * file, int line) noexcept -> void
+  {
+  std::printf("FAIL: imgui: check failed: %s (%s:%d)\n", what, file, line);
+  }
 
 namespace
   {
@@ -412,7 +425,7 @@ namespace
     return factory;
     }
 
-  auto write_png(std::wstring const & path, std::vector<std::uint8_t> const & rgb) -> bool
+  auto write_png(std::wstring const & path, std::vector<std::uint8_t> const & rgb, UINT pw = width, UINT ph = height) -> bool
     {
     IWICImagingFactory * const f{wic()};
     if(not f)
@@ -424,14 +437,14 @@ namespace
             and SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder))
             and SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache))
             and SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) and SUCCEEDED(frame->Initialize(nullptr))
-            and SUCCEEDED(frame->SetSize(width, height))};
+            and SUCCEEDED(frame->SetSize(pw, ph))};
     // PNG's encoder takes blue first
     WICPixelFormatGUID format{GUID_WICPixelFormat24bppBGR};
     ok = ok and SUCCEEDED(frame->SetPixelFormat(&format)) and IsEqualGUID(format, GUID_WICPixelFormat24bppBGR);
     std::vector<std::uint8_t> row_major{rgb};
     for(std::size_t i{}; i + 2u < row_major.size(); i += 3u)
       std::swap(row_major[i], row_major[i + 2u]);
-    ok = ok and SUCCEEDED(frame->WritePixels(height, width * 3u, static_cast<UINT>(row_major.size()), row_major.data()))
+    ok = ok and SUCCEEDED(frame->WritePixels(ph, pw * 3u, static_cast<UINT>(row_major.size()), row_major.data()))
          and SUCCEEDED(frame->Commit()) and SUCCEEDED(encoder->Commit());
     for(IUnknown * u: std::initializer_list<IUnknown *>{frame, encoder, stream})
       if(u)
@@ -439,7 +452,7 @@ namespace
     return ok;
     }
 
-  auto read_png(std::wstring const & path, std::vector<std::uint8_t> & rgb) -> bool
+  auto read_png(std::wstring const & path, std::vector<std::uint8_t> & rgb, UINT pw = width, UINT ph = height) -> bool
     {
     IWICImagingFactory * const f{wic()};
     if(not f)
@@ -449,12 +462,12 @@ namespace
     IWICFormatConverter * converter{};
     UINT w{}, h{};
     bool ok{SUCCEEDED(f->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder))
-            and SUCCEEDED(decoder->GetFrame(0, &frame)) and SUCCEEDED(frame->GetSize(&w, &h)) and w == width and h == height
+            and SUCCEEDED(decoder->GetFrame(0, &frame)) and SUCCEEDED(frame->GetSize(&w, &h)) and w == pw and h == ph
             and SUCCEEDED(f->CreateFormatConverter(&converter))
             and SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0.,
                                                 WICBitmapPaletteTypeCustom))};
-    rgb.assign(width * height * 3u, 0u);
-    ok = ok and SUCCEEDED(converter->CopyPixels(nullptr, width * 3u, static_cast<UINT>(rgb.size()), rgb.data()));
+    rgb.assign(std::size_t{pw} * ph * 3u, 0u);
+    ok = ok and SUCCEEDED(converter->CopyPixels(nullptr, pw * 3u, static_cast<UINT>(rgb.size()), rgb.data()));
     for(std::size_t i{}; i + 2u < rgb.size(); i += 3u)
       std::swap(rgb[i], rgb[i + 2u]);
     for(IUnknown * u: std::initializer_list<IUnknown *>{converter, frame, decoder})
@@ -463,6 +476,108 @@ namespace
     return ok;
     }
 
+  constexpr UINT menu_width{640u};
+  constexpr UINT menu_height{360u};
+
+  ///\brief the weather menu (src/weather_menu_draw.h) as the game gets it: Dear ImGui's D3D11 backend with edworld's
+  /// shaders, the list's font, the text size of build_info_after for this height, over a sky-like gradient; the menu
+  /// open on clouds_cyclones with the Storm preset's values but the tint changed (Custom), the ranges from the table
+  /// of settings (src/settings_log.cc). RGB8, menu_width x menu_height; empty when something could not be made
+  auto draw_menu(ID3D11Device * device, ID3D11DeviceContext * ctx) -> std::vector<std::uint8_t>
+    {
+    std::vector<std::uint8_t> rgb;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = menu_width;
+    d.Height = menu_height;
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D * target{};
+    ID3D11RenderTargetView * rtv{};
+    ID3D11Texture2D * staging{};
+    ID3D11Texture2D * white_tex{};
+    ID3D11ShaderResourceView * white{};
+    ID3D11Buffer * gate{};
+    bool ok{SUCCEEDED(device->CreateTexture2D(&d, nullptr, &target)) and SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &rtv))};
+    d.Usage = D3D11_USAGE_STAGING;
+    d.BindFlags = 0;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ok = ok and SUCCEEDED(device->CreateTexture2D(&d, nullptr, &staging));
+    // the shader's gate (shaders/imgui.hlsl): an opaque texel at t1 and an empty box at b0, as build_info_after binds
+    std::uint32_t const opaque{0xffffffffu};
+    D3D11_TEXTURE2D_DESC wd{};
+    wd.Width = wd.Height = wd.MipLevels = wd.ArraySize = 1;
+    wd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    wd.SampleDesc.Count = 1;
+    wd.Usage = D3D11_USAGE_IMMUTABLE;
+    wd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA const wi{&opaque, 4u, 0u};
+    ok = ok and SUCCEEDED(device->CreateTexture2D(&wd, &wi, &white_tex)) and SUCCEEDED(device->CreateShaderResourceView(white_tex, nullptr, &white));
+    std::int32_t const zero[8]{};
+    D3D11_BUFFER_DESC gd{};
+    gd.ByteWidth = sizeof zero;
+    gd.Usage = D3D11_USAGE_IMMUTABLE;
+    gd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA const gi{zero, 0u, 0u};
+    ok = ok and SUCCEEDED(device->CreateBuffer(&gd, &gi, &gate));
+
+    ImGuiContext * const imgui{ImGui::CreateContext()};
+    ImGuiIO & io{ImGui::GetIO()};
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange | ImGuiConfigFlags_NoKeyboard;
+    ImFontConfig cfg;
+    cfg.FontDataOwnedByAtlas = false;
+    static ImWchar const ranges[]{0x0020, 0x017F, 0};
+    ImFont * const font{io.Fonts->AddFontFromMemoryTTF(const_cast<std::uint8_t *>(font::list_font), static_cast<int>(font::list_font_size),
+                                                       std::clamp(settings_t{}.list_text, 8.f, 64.f), &cfg, ranges)};
+    ok = ok and font and ImGui_ImplDX11_Init(device, ctx) and ImGui_ImplDX11_CreateDeviceObjects();
+    if(ok)
+      {
+      float const sw{static_cast<float>(menu_width)}, sh{static_cast<float>(menu_height)};
+      float const size{std::clamp(std::round(sh * 0.011f), 12.f, 48.f)};  // build_info_after's
+      io.DisplaySize = ImVec2{sw, sh};
+      io.DeltaTime = 1.f / 60.f;
+      ImGui_ImplDX11_NewFrame();
+      ImGui::NewFrame();
+      ImDrawList * const dl{ImGui::GetBackgroundDrawList()};
+      dl->AddRectFilledMultiColor(ImVec2{0.f, 0.f}, ImVec2{sw, sh}, IM_COL32(40, 70, 120, 255), IM_COL32(40, 70, 120, 255),
+                                  IM_COL32(190, 170, 150, 255), IM_COL32(190, 170, 150, 255));
+      dl->AddCircleFilled(ImVec2{sw * 0.7f, sh * 0.55f}, sh * 0.3f, IM_COL32(230, 230, 225, 255), 64);
+      weather_values_t now{weather_presets[3].values};
+      now[static_cast<std::size_t>(weather_row_e::tint)] = 1.5f;
+      std::array<std::string_view, weather_row_count> table_ranges{};
+      for(std::size_t i{}; i != weather_row_count; ++i)
+        table_ranges[i] = menu_setting_range(weather_rows[i].key);
+      menu_view_t const view{make_menu_view(now, weather_physical, 3u, 3u, "F10", table_ranges)};
+      hud_span_t const hud{hud_span(menu_width, menu_height)};
+      draw_menu_view(dl, font, size, static_cast<float>(hud.left) + std::round(size * 1.5f), std::round(sh * 0.2f), view);
+      ImGui::Render();
+      ctx->OMSetRenderTargets(1, &rtv, nullptr);
+      ctx->PSSetShaderResources(1, 1, &white);
+      ctx->PSSetConstantBuffers(0, 1, &gate);
+      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      ctx->CopyResource(staging, target);
+      D3D11_MAPPED_SUBRESOURCE m{};
+      if(SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
+        {
+        rgb.resize(std::size_t{menu_width} * menu_height * 3u);
+        for(UINT y{}; y != menu_height; ++y)
+          for(UINT x{}; x != menu_width; ++x)
+            for(UINT k{}; k != 3u; ++k)
+              rgb[(std::size_t{y} * menu_width + x) * 3u + k] = static_cast<std::uint8_t const *>(m.pData)[y * m.RowPitch + x * 4u + k];
+        ctx->Unmap(staging, 0);
+        }
+      ImGui_ImplDX11_Shutdown();
+      }
+    ImGui::DestroyContext(imgui);
+    for(IUnknown * u: std::initializer_list<IUnknown *>{gate, white, white_tex, staging, rtv, target})
+      if(u)
+        u->Release();
+    return rgb;
+    }
 
   ///\brief the time on the graphics card of the clouds as the game's draw does them (hooks.cc draw_volume): the copy
   /// of the picture's depth, the volume at half size into a cleared target, then laid over the picture full size; the
@@ -714,11 +829,10 @@ auto main(int argc, char ** argv) -> int
     {atmosphere_kind_e::water, "water", false},
   };
   int pictures{}, compared{}, differed{};
-  auto const picture{[&](scene_t const & s, std::vector<float> const & p)
+  auto const compare{[&](std::string const & name, std::vector<std::uint8_t> const & rgb, UINT pw, UINT ph)
                        {
-                         std::vector<std::uint8_t> const rgb{to_rgb8(p, s.show)};
-                         std::string const file{s.name + ".png"};
-                         if(not write_png(widen(out_dir + "\\" + file), rgb))
+                         std::string const file{name + ".png"};
+                         if(not write_png(widen(out_dir + "\\" + file), rgb, pw, ph))
                            {
                            std::printf("FAIL: render: %s not written\n", file.c_str());
                            ++failures;
@@ -728,11 +842,11 @@ auto main(int argc, char ** argv) -> int
                            return;
                          if(update)
                            {
-                           write_png(widen(reference_dir + "\\" + file), rgb);
+                           write_png(widen(reference_dir + "\\" + file), rgb, pw, ph);
                            return;
                            }
                          std::vector<std::uint8_t> ref;
-                         if(not read_png(widen(reference_dir + "\\" + file), ref))
+                         if(not read_png(widen(reference_dir + "\\" + file), ref, pw, ph))
                            {
                            std::printf("note: no reference %s\n", file.c_str());
                            return;
@@ -758,6 +872,7 @@ auto main(int argc, char ** argv) -> int
                          if(not same)
                            ++failures;
                        }};
+  auto const picture{[&](scene_t const & s, std::vector<float> const & p) { compare(s.name, to_rgb8(p, s.show), width, height); }};
 
   for(kind_t const & k: kinds)
     {
@@ -841,6 +956,11 @@ auto main(int argc, char ** argv) -> int
       check(snow_m.finite and mean_difference(snow_p, draw(g, no_snow)) > 0.0, (what + "the snow on the ground").c_str());
       }
     }
+  // the weather menu open over a picture (W1), drawn as build_info_after draws it
+  std::vector<std::uint8_t> const menu{draw_menu(g.device, g.ctx)};
+  check(menu.size() == std::size_t{menu_width} * menu_height * 3u, "render: the weather menu drawn by Dear ImGui's backend");
+  if(not menu.empty())
+    compare("weather_menu", menu, menu_width, menu_height);
   std::printf("render: %d picture(s) in %s; %d compared with a reference, %d different%s\n", pictures, out_dir.c_str(), compared,
               differed, update ? " (references made again)" : "");
   std::printf(failures ? "FAILED (%d failure(s))\n" : "PASSED (%d failure(s))\n", failures);

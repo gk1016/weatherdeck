@@ -2869,12 +2869,13 @@ namespace edworld
       --own_depth;
       }
 
-    // edworld's name and version in a corner of the picture, right after a non-indexed draw of the game (its last
-    // composite to the back buffer is one); SEH as around the observation
+    // edworld's name and version in a corner of the picture, and the weather menu, right after a non-indexed draw of
+    // the game (its last composite to the back buffer is one); SEH as around the observation
     auto guarded_build_info(ID3D11DeviceContext * ctx) noexcept -> void
       {
       bool const refused{chain_refusal()[0] != '\0'};
-      if(start_fields().build_info == 0 or ctx != immediate.load(std::memory_order_relaxed) or (hooks_off() and not refused)
+      if((start_fields().build_info == 0 and start_fields().menu == 0) or ctx != immediate.load(std::memory_order_relaxed)
+         or (hooks_off() and not refused)
          or build_info_guard.broken())
         return;
       ++own_depth;

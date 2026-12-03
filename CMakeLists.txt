@@ -97,7 +97,7 @@ add_library(edworld_thunks OBJECT "${d3d11_PROXY_ASM}")
 target_compile_options(edworld_thunks PRIVATE /nologo)
 
 set(edworld_sources src/proxy.cc src/hooks.cc src/settings_log.cc src/game_state.cc src/panel_patch.cc
-                    src/shader_catalog.cc src/diagnostics.cc)
+                    src/shader_catalog.cc src/diagnostics.cc src/weather_menu.cc)
 
 foreach(variant edworld edworld_eht)
   add_library(${variant} SHARED ${edworld_sources} "${d3d11_PROXY_DEF}")

@@ -43,6 +43,24 @@ its hash, catch its draw, read what it has bound, draw ours, put the game's stat
 Two builds of one source: `edworld` and `edworld_eht` (`EDWORLD_EHT` defined; adds the galaxy-map hook and the
 atmosphere-kind clouds).
 
+## Weather menu input (W1)
+
+Decided 2026-12-03 (`claude/plans/2026-12-03-w1-weather-menu.md`): the weather menu reads its keys with
+`GetAsyncKeyState`, once a frame, on the render thread (`weather_menu_input`, called from `build_info_after` at its
+once-a-frame point, the frame's first draw to the swap chain's back buffer), and only while the foreground window
+belongs to the game's process (`GetForegroundWindow` + `GetWindowThreadProcessId`). Presses are edge-detected against
+the last frame; Up/Down/Left/Right repeat while held. No hook of the game's window procedure, of `Present`, or of raw
+input: a WndProc subclass or a Present hook is a new hook point in the chain (EDHM/3Dmigoto, ReShade, ED-UP, edloader
+all sit on the swap chain), and the menu needs neither. The cost is that the game sees the keys too (the menu cannot
+swallow them) and that a press shorter than a frame can be missed. The one ImGui context keeps `NoMouse |
+NoKeyboard`: the menu is a draw list with its own selection state (`src/weather_menu_draw.h`), not ImGui widgets.
+
+A change is published through `publish_menu_settings` (the ini's clamp, then `live.publish`, as
+`refresh_live_settings`) on the same render thread, so the live settings keep one publisher thread; written back to the
+ini by `save_live_settings` (`src/ini_save.h`, a temporary file then `MoveFileExW`). When the file is as edworld last
+read it, the save marks its own write seen (`ini_watch.mark_seen`), so the watch does not read the change back a second
+later and put back a value the player is still changing; a file the player changed meanwhile is read as before.
+
 ## Build host
 
 Decided 2026-12-03: native Windows on the EVO-X2 (runner `x2-win-compile`), not upstream's Linux cross build. The
@@ -103,8 +121,8 @@ installer.
   to `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous\` (under wine that is the throwaway prefix),
   and edworld reads it there (`SHGetKnownFolderPath(FOLDERID_SavedGames)`, `src/game_state.cc:639`, which ignores
   a changed USERPROFILE). On a machine with the game it overwrites the game's live `Status.json`. Run `test_app`
-  only where there is no game; never on devmachine02. `render_test.exe` and `edworld_doc.exe` write nothing outside
-  their run directory.
+  only where there is no game; never on devmachine02. `render_test.exe`, `edworld_doc.exe` and `weather_test.exe` (W1: the
+  menu's presets, ini saving and publishing) write nothing outside their run directory.
 - **What passes natively** (W0, 2026-12-03, AMD Radeon 8060S): `render_test.exe`, 38 of 38 pictures like
   `test/data/render/*.png` and every number check (`PASSED (0 failure(s))`); `tools/doc.sh`, every ini check. Three
   results differ from wine, none a defect of edworld:

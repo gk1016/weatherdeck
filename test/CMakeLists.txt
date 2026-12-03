@@ -38,14 +38,24 @@ set_target_properties(edworld_doc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${test_ge
 
 # the render test: the clouds' volume shader drawn with the system d3d11 for scenes of several atmospheres, its buffer
 # by src/clouds_values.h, checked by numbers and against test/data/render/*.png
-add_executable(render_test render_test.cc)
+# and the weather menu (src/weather_menu_draw.h) drawn by Dear ImGui's backend, its ranges from the table of settings
+add_executable(render_test render_test.cc "${CMAKE_SOURCE_DIR}/src/settings_log.cc")
 target_compile_definitions(render_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS EDWORLD_EHT)
 target_include_directories(render_test PRIVATE "${CMAKE_SOURCE_DIR}/src" "${CMAKE_BINARY_DIR}/gen")
 edplugin_common_warnings(render_test)
 target_link_libraries(render_test PRIVATE d3d11 dxgi dxguid windowscodecs ole32 simple_enum::simple_enum
-                      edplugin_common::edplugin_common)  # runtime.h (clouds_values.h)
+                      edplugin_common::edplugin_common edworld_imgui)  # runtime.h (clouds_values.h)
 set_target_properties(render_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${test_gen}")
 add_dependencies(render_test edworld_eht)
+
+# the weather menu's test (W1): its presets, menu_key's names, the ini written back (settings_log.cc's, as the dll's);
+# no device, nothing written outside its scratch dir
+add_executable(weather_test weather_test.cc "${CMAKE_SOURCE_DIR}/src/settings_log.cc" "${CMAKE_SOURCE_DIR}/src/weather_menu.cc")
+target_compile_definitions(weather_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_include_directories(weather_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+edplugin_common_warnings(weather_test)
+target_link_libraries(weather_test PRIVATE edworld_imgui simple_enum::simple_enum edplugin_common::edplugin_common user32)
+set_target_properties(weather_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${test_gen}")
 
 add_library(fake_next SHARED fake_next.cc)
 target_compile_definitions(fake_next PRIVATE WIN32_LEAN_AND_MEAN)

@@ -33,6 +33,7 @@
 #include "hologram.h"
 #include "panel_math.h"
 #include "pad_text_read.h"
+#include "weather_menu.h"
 
 #include <imgui.h>
 #include <backends/imgui_impl_dx11.h>
@@ -3681,7 +3682,7 @@ namespace edworld
   auto build_info_after(ID3D11DeviceContext * ctx, ID3D11Device * device) -> void
     {
     settings_t const & s{start_fields()};
-    if(s.build_info == 0)
+    if(s.build_info == 0 and s.menu == 0)
       return;
     LONGLONG const now{qpc()};
     static LONGLONG const frequency{[]() noexcept
@@ -3757,6 +3758,17 @@ namespace edworld
       rtv->Release();
       return;
       }
+    // the weather menu's keys, once a frame here; with no version's line and the menu closed nothing is drawn
+    if(s.menu != 0)
+      weather_menu_input(GetTickCount64());
+    bool const menu{weather_menu_open()};
+    if(s.build_info == 0 and not menu)
+      {
+      rtv->Release();
+      other_target_since = false;
+      build_info_drawn_qpc = now;
+      return;
+      }
     if(not create(device, ctx) or not make_list_objects() or not r.font)
       {
       rtv->Release();
@@ -3794,9 +3806,12 @@ namespace edworld
     ImGui::NewFrame();
     ImDrawList * const dl{ImGui::GetBackgroundDrawList()};
     // grey on a black shadow: readable on a bright planet and on space alike
-    dl->AddText(r.font, size, ImVec2{at.x + 1.f, at.y + 1.f}, IM_COL32(0, 0, 0, 200), text);
-    dl->AddText(r.font, size, ImVec2{at.x, at.y}, im_colour(0x9aa0a6u), text);
-    for(std::uint32_t i{1}; i < count; ++i)
+    if(s.build_info != 0)
+      {
+      dl->AddText(r.font, size, ImVec2{at.x + 1.f, at.y + 1.f}, IM_COL32(0, 0, 0, 200), text);
+      dl->AddText(r.font, size, ImVec2{at.x, at.y}, im_colour(0x9aa0a6u), text);
+      }
+    for(std::uint32_t i{1}; s.build_info != 0 and i < count; ++i)
       {
       ImVec2 const w{r.font->CalcTextSizeA(size, FLT_MAX, 0.f, lines[i])};
       corner_text_t const li{corner_line_at(
@@ -3805,6 +3820,9 @@ namespace edworld
       dl->AddText(r.font, size, ImVec2{li.x + 1.f, li.y + 1.f}, IM_COL32(0, 0, 0, 200), lines[i]);
       dl->AddText(r.font, size, ImVec2{li.x, li.y}, im_colour(0x9aa0a6u), lines[i]);
       }
+    // the weather menu in the same frame, at the same text size
+    if(menu)
+      weather_menu_draw(dl, r.font, size, d.Width, d.Height);
     ImGui::Render();
     {
     state_scope_t const kept{ctx};
@@ -3814,7 +3832,7 @@ namespace edworld
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     }
     rtv->Release();
-    if(not told_build_info)
+    if(not told_build_info and s.build_info != 0)
       {
       told_build_info = true;
       hud_span_t const hud{hud_span(d.Width, d.Height)};

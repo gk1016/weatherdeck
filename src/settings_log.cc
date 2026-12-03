@@ -5,6 +5,8 @@
 #include "game_state.h"
 #include "panel_math.h"
 #include "runtime.h"
+#include "ini_save.h"
+#include "weather_menu.h"
 
 #include <edplugin_common/ini/ini.h>
 #include <edplugin_common/ini/live.h>
@@ -16,6 +18,7 @@
 #include <exception>
 #include <format>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -60,6 +63,21 @@ namespace edworld
                 }};
       }
 
+    ///\brief menu_key: a key's name or code (weather_menu.h), written by its name
+    constexpr auto menu_key() noexcept -> edplugin_common::ini_custom_t<settings_t>
+      {
+      return {[](settings_t & s, std::string_view value) -> bool
+                {
+                std::optional<std::uint32_t> const code{menu_key_of(value)};
+                if(not code)
+                  return false;
+                s.menu_key = *code;
+                return true;
+                },
+              [](settings_t const & s) -> std::string { return menu_key_name(s.menu_key); },
+              [](settings_t & to, settings_t const & from) -> void { to.menu_key = from.menu_key; }};
+      }
+
     ///\brief the topic a setting is listed under in doc/settings.md, in its order (groups below)
     enum struct setting_group_e : std::size_t
       {
@@ -101,6 +119,8 @@ namespace edworld
       {"next", &settings_t::next, g::other, r::at_start, "a dll's name or empty", "the next d3d11 mod in the chain (`d3d11_edhm.dll`, a mod's dll renamed); empty = the system's own, under edloader the next on its list", "Where edworld goes on to, the next d3d11 mod. Through edloader leave it empty: edworld goes on down edloader.txt. On its own: a mod's dll you renamed, d3d11_edhm.dll; empty = the system's own", value_e::raw},
       {"creator_pass", &settings_t::creator_pass, g::other, r::at_start, "dll names by commas, or empty", "dlls passed over when edworld tells who asks for a device: a program that puts itself in the game's own call (an antivirus's hooks; `bdhkm64.dll`, seen in a player's log, by default); without it a device asked through such a dll is taken for an overlay's and not followed, and edworld draws nothing. The log's `not followed` line names the dll"},
       {"build_info", &settings_t::build_info, g::other, r::at_start, "0..4", "edworld's name and version, small and grey, in a corner of the picture (the swap chain's back buffer, after the game's own drawing of it; in a picture wider than 16:9 - one wide window or a desktop over several monitors - a corner of its middle part of the picture's height x 16/9, where the game lays its HUD): `1` top left, `2` top right, `3` bottom right, `4` bottom left; `0` = none; edupscale's and edwide_screen's lines (version, what they do now) beside it when they are loaded; edworld_eht's says it is off when a 3Dmigoto (EDHM) stands before it in the chain. The log's `build_info:` line says where it went, or that no back buffer was seen", "edworld's version in a corner of the screen: 1 top left, 2 top right, 3 bottom right, 4 bottom left, 0 = none"},
+      {"menu", &settings_t::menu, g::other, r::at_start, "0, 1", "the weather menu over the picture: `menu_key` opens it (left in the HUD's part of the picture, where `build_info` draws), the arrow keys pick a row and change it at once - a preset (Physical, Clear, Overcast, Storm) or a weather setting read while the game runs (`clouds_physics_intensity`, `clouds_weather`, `clouds_cyclones`, `clouds_haze`, `clouds_tint`, `clouds_size_var`, `aurora`, `aurora_gain`, `snow`, `snow_gain`); each change is in the log (`menu: ...`) and written to this ini; `0` = no menu, no key read", "The weather menu: menu_key opens it, the arrow keys change the weather at once (saved here); 0 = none"},
+      {"menu_key", menu_key(), g::other, r::at_start, "a key's name (F1..F24, A..Z, 0..9, NUMPAD0..NUMPAD9, INSERT, DELETE, HOME, END, PAGEUP, PAGEDOWN, PAUSE, SCROLLLOCK) or its code 0x01..0xFE", "the key that opens and closes the weather menu (`menu`); the game sees the key too, so pick one it does not use (ED-UP takes F7, F8 and NumLock)", "The key that opens and closes the weather menu"},
       {"status_file", &settings_t::status_file, g::other, r::at_start, "a path or empty", "the game's `Status.json`, the journals beside it; empty = in Saved Games; for a game whose Saved Games lie elsewhere", "The game's Status.json, the journals beside it; empty = the Saved Games folder; change it only if edworld looks in the wrong place", value_e::raw},
       {"clouds", &settings_t::clouds, g::clouds, r::at_start, "0, 1", "clouds over a planet with an atmosphere that the game draws without any; `0` = none, and then nothing of the clouds is read again while the game runs", "Clouds over planets with an atmosphere: 0 = none"},
       {"clouds_height", &settings_t::clouds_height, g::clouds, r::at_start, "0..0.05", "the flat layer's height over the surface, as a part of the planet's radius", "the layer's height over the surface, as a part of the planet's radius"},
@@ -311,6 +331,9 @@ namespace edworld
     edplugin_common::live_settings_t<settings_t> live;
     edplugin_common::ini_watch_t ini_watch;
     edplugin_common::ini_told_t told;
+    ///\brief the ini's last write when edworld last read it (or wrote it from the menu): a save that finds it the same
+    /// marks its own write seen, so the watch does not read the menu's change back
+    std::uint64_t seen_write{};
 
     auto log_completion(edplugin_common::ini_complete_t const & done) -> void
       {
@@ -391,6 +414,7 @@ namespace edworld
       log_completion(edplugin_common::complete_ini(ini_watch.path(), table, s, ini_texts));
       // a change made after this, before the first refresh, is read then (and edworld's own addition is none)
       ini_watch.mark_seen();
+      seen_write = write_time(ini_watch.path());
       edplugin_common::ini_read_t read;
       if(read_into(s, read))
         log_notes(read.notes);
@@ -414,6 +438,7 @@ namespace edworld
       switch(ini_watch.look(GetTickCount64()))
         {
         case edplugin_common::ini_look_e::changed:
+          seen_write = write_time(ini_watch.path());
           break;
         case edplugin_common::ini_look_e::gone:
           log_line("settings: {} taken away; the settings stay as they are until it is back", wide(ini_watch.path()));
@@ -449,6 +474,79 @@ namespace edworld
       {
       log_line("settings: the ini not read again");
       }
+    }
+
+  auto publish_menu_settings(settings_t const & changed) -> void
+    {
+    settings_t s{changed};
+    clamp(s);
+    live.publish(s, table);
+    }
+
+  auto menu_setting_range(std::string_view name) noexcept -> std::string_view
+    {
+    for(setting_t const & row: rows)
+      if(row.name == name)
+        return row.read == r::live and row.group == g::clouds ? row.range : std::string_view{};
+    return {};
+    }
+
+  auto save_live_settings(std::span<std::string_view const> names) noexcept -> bool
+    {
+    try
+      {
+      std::wstring const & path{ini_watch.path()};
+      if(path.empty())
+        return false;
+      std::optional<std::string> const before{read_text(path)};
+      if(not before)
+        {
+        log_line("settings: {} could not be read; the menu's change not written to it", wide(path));
+        return false;
+        }
+      if(edplugin_common::ini_is_utf16(*before))
+        {
+        if(told.first("menu utf16"))
+          log_line("settings: {} is UTF-16: the menu's changes not written to it (save it as UTF-8)", wide(path));
+        return false;
+        }
+      std::string text{*before};
+      for(std::string_view const name: names)
+        for(setting_t const & row: rows)
+          if(row.name == name and row.read == r::live)
+            text = ini_with_value(text, name, edplugin_common::ini_value_text(settings(), row.field));
+      if(text == *before)
+        return true;
+      // a file no one else changed since edworld's last read: the menu's own write is marked seen after (no read of it
+      // again, which would put a value back the menu is still changing); one changed by the player is read as before
+      bool const as_read{write_time(path) == seen_write};
+      // the whole file next to it, then put in its place: a game that ends in between leaves the ini as it was
+      std::wstring const temporary{stralgo::stl::merge(path, L".menu"sv)};
+      if(not write_whole_file(temporary, text.data(), text.size()))
+        return false;
+      if(not MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        {
+        DWORD const error{GetLastError()};
+        DeleteFileW(temporary.c_str());
+        log_line("settings: {} not replaced by the menu's (error {}); the change not written to it", wide(path), error);
+        return false;
+        }
+      if(as_read)
+        {
+        ini_watch.mark_seen();
+        seen_write = write_time(path);
+        }
+      return true;
+      }
+    catch(std::exception const & e)
+      {
+      log_line("settings: the menu's change not written to the ini: {}", e.what());
+      }
+    catch(...)
+      {
+      log_line("settings: the menu's change not written to the ini");
+      }
+    return false;
     }
 
   auto write_settings_doc() noexcept -> bool

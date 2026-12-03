@@ -27,6 +27,20 @@ defect. doc/fork-notes.md, Toolchain (Windows).
 the ini check "made when there is none, all comments" fails; doc.sh's settings.md check fails on CRLF
 from `core.autocrlf=true`. Harness artifacts; the files are right.
 
+**W1-1 (OBS)** The weather menu's keys reach the game too (by design: `GetAsyncKeyState`, no WndProc/Present hook;
+doc/fork-notes.md, Weather menu input). While the menu is open, Up/Down/Left/Right, Enter and Backspace also do what
+the game binds them to, and the default `menu_key = F10` is, as far as known here, the game's screenshot key. Found
+2026-12-03 in the W1 wave by reading, not seen in game. To check on the game box; `menu_key` moves it.
+
+**W1-2 (OBS)** A fault in the weather menu logs two lines, not the plan's one: edplugin_common's guard_t says the
+fault (`menu: ... (1 of 1)`) and then `menu: off for this session (the limit of faults, 1 fault(s))`. The menu is off
+after it and the game draws on, as asked. Library behaviour, the same for every guard (build_info's too).
+
+**W1-3 (MED)** tools/test.sh has no way to leave test_app out, so in a lane that forbids writes outside the checkout
+the whole suite cannot run as written (W0-1: test_app writes `Saved Games\...\Status.json`). The W1 wave ran it once
+by mistake (a copy meant to skip test_app did not, CRLF); the folder it made held only that file and was removed.
+Fix: an option or variable in test.sh to skip run_variant, or W0-1's redirect.
+
 ### CLOSED
 
 (none)

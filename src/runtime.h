@@ -21,6 +21,7 @@
 #include <vector>
 #include <format>
 #include <optional>
+#include <span>
 
 #include <simple_enum/std_format.hpp>
 #include <string_view>
@@ -54,6 +55,12 @@ namespace edworld
     /// 16:9, a corner of its middle 16:9 part, where the game lays its HUD): 1 top left, 2 top right, 3 bottom right,
     /// 4 bottom left; 0 = none
     std::uint32_t build_info{3};
+    ///\brief the weather menu over the picture (weather_menu.cc): 1 = menu_key opens and closes it, 0 = no menu and no
+    /// key read
+    std::uint32_t menu{1};
+    ///\brief the key that opens and closes the weather menu: a Windows virtual key's code (the ini takes its name, `F10`,
+    /// or the code, `0x79`; weather_menu.h)
+    std::uint32_t menu_key{0x79u};
     ///\brief vertex shaders whose draws are panels: the cockpit holo panel family, its "GUI effects off" twin, and
     /// the one the game switches the same panels to near a war settlement (surface at PS t1; seen 2026-10-05)
     std::vector<std::uint64_t> watch_vs{panel_family_vs, panel_plain_vs, panel_settlement_vs};
@@ -433,6 +440,18 @@ namespace edworld
   ///\brief the settings the table marks live (settings_log.cc keys; doc/settings.md lists them) read again from the ini
   /// when it changed - looked at most once a second, from the render thread while it draws the clouds
   auto refresh_live_settings() noexcept -> void;
+  ///\brief the weather menu's change (weather_menu.cc): `changed` (the settings in use with the menu's rows set) held to
+  /// the ranges as a read of the ini is, and published as refresh_live_settings publishes it (its live rows, the
+  /// generation one more). On the render thread only, the thread of refresh_live_settings; a read of a changed ini
+  /// after it wins
+  auto publish_menu_settings(settings_t const & changed) -> void;
+  ///\brief the range the table gives a live setting of the group Clouds (the weather menu shows it); empty for any other
+  [[nodiscard]]
+  auto menu_setting_range(std::string_view name) noexcept -> std::string_view;
+  ///\brief the weather menu's settings written back to the ini, each by its line (ini_save.h: the key's line replaced,
+  /// commented or not, else added; every other line as it was), their values as settings() has them now; through a
+  /// temporary file put in the ini's place. Live settings only, the others passed over. A failure is logged (false)
+  auto save_live_settings(std::span<std::string_view const> names) noexcept -> bool;
   ///\brief doc/settings.md from the table of settings, to the file `EDWORLD_SETTINGS_DOC` names; nothing without it
   /// (true). After log_open: a failure is logged (false), the game goes on
   [[nodiscard]]
