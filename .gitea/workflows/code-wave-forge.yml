@@ -1,30 +1,26 @@
-# The forge code-wave lane for a Linux-built repo (bts-template stacks/linux-forge).
-# Runs on the EVO-X2 WSL runner (label wsl-forge) with Graham's own Claude
-# subscription; nothing in this lane touches GitHub.
+# The forge code-wave lane for a Windows-built repo without a desktop seat
+# (bts-template stacks/win-forge). Runs on the EVO-X2 headless Windows runner
+# (label win-compile) with Graham's own Claude subscription; nothing in this
+# lane touches GitHub. Twin of stacks/linux-forge: same config file, same
+# secrets, same lifecycle; PowerShell instead of bash, tools/forge.ps1 instead
+# of tools/forge.sh.
 #
 # Trigger: typed dispatch only (this Gitea delivers no issue_comment events to
-# Actions): Actions -> code-wave-forge -> Run workflow, or
+# Actions):
 #   POST $API/actions/workflows/code-wave-forge.yml/dispatches
 #   {"ref":"main","inputs":{"kind":"build","plan":"claude/plans/<file>.md"}}
-# with a write:repository token (the run token cannot dispatch, 403).
 #
-# Per-repo config is committed at .gitea/forge-lane.env on main and read over
-# the API at the start of the run (no actions/checkout, no vars.*):
-#   CHECKOUT      Code's clone on the runner (default /home/gk1016/lanes/<repo>)
+# Per-repo config: .gitea/forge-lane.env on main (read over the API):
+#   CHECKOUT      Code's clone on the runner (default C:\lanes\<repo>)
 #   BUILD_CMD     prose: how Code builds + tests during a wave
 #   FORBIDDEN     prose: what a build wave must never run
-#   DIRTY_IGNORE  grep -E regex of tracked paths the build rewrites
+#   DIRTY_IGNORE  regex of tracked paths the build rewrites
 #   SIBLINGS      prose: sibling checkouts the build needs (may be empty)
 #   LANE_ISSUE    issue number for lifecycle comments (default 1)
 #   MODEL         default model id (default claude-opus-5-5)
-#
-# Secrets (user-level on git.tacops.io, inherited by every repo):
-#   CLAUDE_CODE_OAUTH_TOKEN, DISCORD_WEBHOOK, FORGE_DISPATCH_TOKEN
-#   (FORGE_DISPATCH_TOKEN: write:repository; used for the push and the PR,
-#   because the run token cannot create PRs, 404).
-#
-# Gitea Actions here: no concurrency:, no uses:, no vars.*, no artifacts. The
-# per-checkout flock serializes waves on one repo.
+# Secrets (user-level on git.tacops.io): CLAUDE_CODE_OAUTH_TOKEN,
+# DISCORD_WEBHOOK, FORGE_DISPATCH_TOKEN (write:repository; the run token
+# cannot create PRs).
 name: code-wave-forge
 
 on:
@@ -48,11 +44,11 @@ on:
 
 jobs:
   wave:
-    runs-on: wsl-forge
+    runs-on: win-compile
     timeout-minutes: 300
     defaults:
       run:
-        shell: bash
+        shell: powershell
     env:
       FORGE_REPO: ${{ github.repository }}
       FORGE_TOKEN: ${{ github.token }}
@@ -64,75 +60,75 @@ jobs:
       RUN_NUMBER: ${{ github.run_number }}
       RUN_ID: ${{ github.run_id }}
     steps:
-      # Lane config from main, then the usage check. Everything later reads
-      # $RUNNER_TEMP/lane.env.
+      # Lane config from main, then the usage check. Later steps read
+      # $env:RUNNER_TEMP\lane.json.
       - id: parse
         run: |
-          set -u
-          FORGE="${SERVER_URL%/}"; API="$FORGE/api/v1/repos/$FORGE_REPO"
-          RUN_URL="$FORGE/$FORGE_REPO/actions/runs/$RUN_NUMBER"
-          name=${FORGE_REPO#*/}
-          cfg="$RUNNER_TEMP/lane.env"
-          # defaults, then the repo's file over them
-          {
-            echo "FORGE=$FORGE"; echo "API=$API"; echo "RUN_URL=$RUN_URL"; echo "NAME=$name"
-            echo "CHECKOUT=/home/gk1016/lanes/$name"
-            echo "BUILD_CMD=the build and test commands CLAUDE.md names"
-            echo "FORBIDDEN=any push to main, any deploy, any write against a production host"
-            echo "DIRTY_IGNORE=a^"; echo "SIBLINGS="; echo "LANE_ISSUE=1"; echo "MODEL=claude-opus-5-5"
-          } > "$cfg"
-          raw=$(curl -sS -H "Authorization: token $FORGE_TOKEN" "$API/contents/.gitea/forge-lane.env?ref=main" | python3 -c 'import sys,json,base64;d=json.load(sys.stdin);print(base64.b64decode(d["content"]).decode() if "content" in d else "")' 2>/dev/null || true)
-          if [ -n "$raw" ]; then printf '%s\n' "$raw" | grep -E '^[A-Z_]+=' >> "$cfg"; echo "lane config: .gitea/forge-lane.env read"; else echo "lane config: none on main, defaults"; fi
-          # values are free text (spaces, parens, quotes): rewrite as shell-safe assignments, last wins
-          python3 - "$cfg" <<'PY'
-          import sys, shlex
-          p = sys.argv[1]; kv = {}
-          for line in open(p):
-              line = line.rstrip('\n')
-              if '=' in line and line.split('=', 1)[0].isupper():
-                  k, v = line.split('=', 1); kv[k] = v
-          open(p, 'w').write(''.join(f"{k}={shlex.quote(v)}\n" for k, v in kv.items()))
-          PY
-          set -a; . "$cfg"; set +a
-          say() { python3 -c 'import sys,json;print(json.dumps({"body":sys.argv[1]}))' "$1" | curl -sS -o /dev/null -X POST -H "Authorization: token $FORGE_TOKEN" -H 'Content-Type: application/json' -d @- "$API/issues/$LANE_ISSUE/comments" || true; }
-          fail() { echo "skip: $1"; say "code-wave not started - $1 ($RUN_URL)"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 1; }
-          plan=$(printf '%s' "$IN_PLAN" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
-          model=$(printf '%s' "$IN_MODEL" | tr -d '\r\n[:space:]'); [ -n "$model" ] || model="$MODEL"
-          [[ "$plan" =~ ^claude/plans/[A-Za-z0-9._-]+\.md$ ]] || fail "usage: plan must be claude/plans/<file>.md; got: $plan"
-          [[ "$model" =~ ^[a-z0-9.-]+$ ]] || fail "bad model id: $model"
-          echo "build $plan model=$model checkout=$CHECKOUT"
-          { echo "go=true"; echo "arg=$plan"; echo "model=$model"; } >> "$GITHUB_OUTPUT"
+          $ErrorActionPreference = 'Continue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $forge = $env:SERVER_URL.TrimEnd('/'); $api = "$forge/api/v1/repos/$env:FORGE_REPO"
+          $name = $env:FORGE_REPO.Split('/')[1]
+          $cfg = [ordered]@{
+            FORGE = $forge; API = $api; RUN_URL = "$forge/$env:FORGE_REPO/actions/runs/$env:RUN_NUMBER"; NAME = $name
+            CHECKOUT = "C:\lanes\$name"
+            BUILD_CMD = 'the build and test commands CLAUDE.md names'
+            FORBIDDEN = 'any push to main, any deploy, any write against a production host'
+            DIRTY_IGNORE = 'a^'; SIBLINGS = ''; LANE_ISSUE = '1'; MODEL = 'claude-opus-5-5'
+          }
+          try {
+            $r = Invoke-RestMethod -Uri "$api/contents/.gitea/forge-lane.env?ref=main" -Headers @{ Authorization = "token $env:FORGE_TOKEN" } -TimeoutSec 30
+            $raw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($r.content))
+            foreach ($line in ($raw -split "`r?`n")) { if ($line -match '^([A-Z_]+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2] } }
+            Write-Output 'lane config: .gitea/forge-lane.env read'
+          } catch { Write-Output 'lane config: none on main, defaults' }
+          $cfgPath = Join-Path $env:RUNNER_TEMP 'lane.json'
+          ($cfg | ConvertTo-Json -Compress) | Set-Content -Path $cfgPath -Encoding UTF8
+          function Out-Kv($k, $v) { [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "$k=$v`n") }
+          function Say($t) { $json = @{ body = $t } | ConvertTo-Json -Compress; try { Invoke-RestMethod -Uri "$api/issues/$($cfg.LANE_ISSUE)/comments" -Method Post -Headers @{ Authorization = "token $env:FORGE_TOKEN" } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 30 | Out-Null } catch { Write-Output "comment failed: $($_.Exception.Message)" } }
+          function Fail($why) { Write-Output "skip: $why"; Say "code-wave not started - $why ($($cfg.RUN_URL))"; Out-Kv go false; exit 1 }
+          $plan = "$env:IN_PLAN".Trim(); $model = "$env:IN_MODEL".Trim(); if (-not $model) { $model = $cfg.MODEL }
+          if ($plan -notmatch '^claude/plans/[A-Za-z0-9._-]+\.md$') { Fail "usage: plan must be claude/plans/<file>.md; got: $plan" }
+          if ($model -cnotmatch '^[a-z0-9.-]+$') { Fail "bad model id: $model" }
+          Write-Output "build $plan model=$model checkout=$($cfg.CHECKOUT)"
+          Out-Kv go true; Out-Kv arg $plan; Out-Kv model $model
+          exit 0
 
-      # Lifecycle: started. A token that cannot comment stops the wave here.
       - id: start
         if: steps.parse.outputs.go == 'true'
         env:
           ARG: ${{ steps.parse.outputs.arg }}
           MODEL_ID: ${{ steps.parse.outputs.model }}
         run: |
-          set -u; set -a; . "$RUNNER_TEMP/lane.env"; set +a
-          python3 -c 'import sys,json;print(json.dumps({"body":sys.argv[1]}))' "code-wave started: build $ARG ($MODEL_ID) in \`$CHECKOUT\` on the WSL forge runner. It queues behind any wave on that checkout and holds it until the finish line. $RUN_URL" \
-            | curl -sSf -o /dev/null -X POST -H "Authorization: token $FORGE_TOKEN" -H 'Content-Type: application/json' -d @- "$API/issues/$LANE_ISSUE/comments" \
-            || { echo "forge comment failed with the Actions token (stop-and-ask: no personal token substituted)"; exit 1; }
-          if [ -n "$HOOK" ]; then
-            python3 -c 'import sys,json;print(json.dumps({"content":sys.argv[1],"allowed_mentions":{"parse":[]}}))' "→ [$NAME] Code (forge): build $ARG started on the WSL runner" | curl -sS -o /dev/null -H 'Content-Type: application/json' -d @- "$HOOK" || echo "warning: discord post failed"
-          fi
-          echo "held=true" >> "$GITHUB_OUTPUT"
+          $ErrorActionPreference = 'Continue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $c = Get-Content (Join-Path $env:RUNNER_TEMP 'lane.json') -Raw | ConvertFrom-Json
+          $json = @{ body = "code-wave started: build $env:ARG ($env:MODEL_ID) in ``$($c.CHECKOUT)`` on the Windows forge runner (win-compile). It queues behind any wave on that checkout and holds it until the finish line. $($c.RUN_URL)" } | ConvertTo-Json -Compress
+          try { Invoke-RestMethod -Uri "$($c.API)/issues/$($c.LANE_ISSUE)/comments" -Method Post -Headers @{ Authorization = "token $env:FORGE_TOKEN" } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 30 | Out-Null }
+          catch { throw "forge comment failed with the Actions token (stop-and-ask: no personal token substituted): $($_.Exception.Message)" }
+          if ($env:HOOK) {
+            $d = @{ content = (([string][char]0x2192) + " [$($c.NAME)] Code (forge): build $env:ARG started on the Windows compile runner"); allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+            try { Invoke-RestMethod -Uri $env:HOOK -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($d)) | Out-Null } catch { Write-Output 'warning: discord post failed' }
+          }
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "held=true`n")
+          exit 0
 
-      # The CLI, once per CI home, under its own npm prefix. Never an API key.
+      # The CLI, once per box; the box's own npm. Never an API key.
       - id: cli
         if: steps.start.outputs.held == 'true'
         run: |
-          set -u
-          export PATH="$HOME/.npm-global/bin:$PATH"
-          command -v claude >/dev/null 2>&1 || npm install -g --prefix "$HOME/.npm-global" @anthropic-ai/claude-code 2>&1 | tail -n 2
-          command -v claude >/dev/null 2>&1 || { echo "claude cli not installed"; exit 1; }
-          echo "claude $(claude --version 2>/dev/null)"
-          echo "bin=$HOME/.npm-global/bin" >> "$GITHUB_OUTPUT"
+          $ErrorActionPreference = 'Continue'
+          $npmBin = Join-Path $env:APPDATA 'npm'
+          $env:PATH = "$npmBin;$env:PATH"
+          $v = (& claude --version 2>$null) -join ''
+          if (-not $v) { npm install -g @anthropic-ai/claude-code 2>&1 | Select-Object -Last 2; $v = (& claude --version 2>$null) -join '' }
+          if (-not $v) { throw 'claude cli not installed' }
+          Write-Output "claude $v"
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "bin=$npmBin`n")
+          exit 0
 
-      # The wave. The checkout is cloned from the forge on first use and held
-      # under flock for Code + Codex. Pushes and the PR go through tools/forge.sh
-      # with the dispatch token; main is never pushed; GitHub is never touched.
+      # The wave. Clone from the forge on first use; a lock file serializes
+      # waves on one checkout; pushes and the PR go through tools/forge.ps1
+      # with the dispatch token; main is never pushed; GitHub never touched.
       - id: code
         if: steps.start.outputs.held == 'true'
         env:
@@ -140,85 +136,123 @@ jobs:
           ARG: ${{ steps.parse.outputs.arg }}
           MODEL_ID: ${{ steps.parse.outputs.model }}
           NPM_BIN: ${{ steps.cli.outputs.bin }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
-          set -u; set -a; . "$RUNNER_TEMP/lane.env"; set +a
-          logs="$RUNNER_TEMP/logs"; mkdir -p "$logs"
-          fail() { printf '%s\n' "$1" | tee "$logs/fail.txt"; exit 1; }
-          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || fail 'secret CLAUDE_CODE_OAUTH_TOKEN is not set'
-          [ -n "$DISPATCH_TOKEN" ] || fail 'secret FORGE_DISPATCH_TOKEN is not set'
-          unset ANTHROPIC_API_KEY
-          export PATH="$NPM_BIN:$HOME/.local/bin:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-          export GIT_TERMINAL_PROMPT=0
-          auth=$(printf 'x-access-token:%s' "$DISPATCH_TOKEN" | base64 -w0)
-          if [ ! -d "$CHECKOUT/.git" ]; then
-            mkdir -p "$(dirname "$CHECKOUT")"
-            git -c credential.helper= -c "http.extraHeader=Authorization: basic $auth" clone -q "$FORGE/$FORGE_REPO.git" "$CHECKOUT" || fail "clone from the forge failed"
-            git -C "$CHECKOUT" remote rename origin forge
-            echo "cloned $CHECKOUT from the forge"
-          fi
-          cd "$CHECKOUT"
-          exec 9>"$CHECKOUT/.code-wave.lock"
-          flock -w 3600 9 || fail "checkout busy for 60 min"
-          git config user.name  >/dev/null || git config user.name gk1016
-          git config user.email >/dev/null || git config user.email 44751853+gk1016@users.noreply.github.com
-          git config credential.helper ''
-          dirty=$(git status --porcelain --untracked-files=no | grep -Ev "$DIRTY_IGNORE" || true)
-          [ -z "$dirty" ] || fail "checkout has tracked edits; a human left work here: $dirty"
-          git -c "http.extraHeader=Authorization: basic $auth" fetch -q "$FORGE/$FORGE_REPO.git" main || fail "fetch of main from the forge failed"
-          git checkout -q main && git -c core.safecrlf=false merge -q --ff-only FETCH_HEAD || fail "ff-merge of forge main failed (local main diverged)"
-          slug=$(basename "$ARG" .md | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//')
-          branch="code/$slug"
-          helper="$CHECKOUT/tools/forge.sh"; [ -x "$helper" ] || chmod +x "$helper" 2>/dev/null || true
-          [ -f "$helper" ] || fail "tools/forge.sh is not on main"
-          export FORGE FORGE_REPO; export FORGE_TOKEN="$DISPATCH_TOKEN"
-          ex=$("$helper" branch-exists "$branch" | tail -n1)
-          [ "$ex" != yes ] || fail "$branch already exists on the forge; finish or delete it first"
-          [ "$ex" = no ] || fail "forge branch check failed: $ex"
-          git checkout -q -b "$branch" || fail "git checkout -b $branch failed"
-          sib=""; [ -n "$SIBLINGS" ] && sib=" Sibling checkouts the build needs: $SIBLINGS."
-          prompt="You are Claude Code running headless on the EVO-X2 WSL, the sole build host, in $CHECKOUT on branch $branch (cut from main just now). There is nobody at the keyboard. This wave was started from the forge ($FORGE), not GitHub. This checkout is yours alone; never touch any other checkout of this repo on this machine.$sib Execute $ARG under CLAUDE.md's Execution role, with these changes to it: no interactive Plan-mode approval - read every file the plan names first, and if the plan contradicts the code, say so in the PR body and take the smallest faithful reading; the whole plan is yours; one commit per criterion referencing the plan filename; build and test with $BUILD_CMD; run the plan's verification; never run $FORBIDDEN; never push main. Pushes go to the forge only, through tools/forge.sh: push this branch with tools/forge.sh push HEAD:refs/heads/$branch. When done: run the full test suite, push this branch, write claude/reports/<plan filename>, commit it here and push the branch again the same way, then open a DRAFT PR against main on the forge: write the body to a file and run tools/forge.sh pr --title '<title>' --body-file <file> --head $branch (it adds the 'WIP: ' prefix, Gitea's draft marker, and prints PR_URL=<url>) - title from the plan's first heading; body: criteria met with evidence, not met and why, deviations, needs-Graham items; no Closes line, the lane issue stays open - and print the PR URL on the last line as PR_URL=<url>. Never git push to any GitHub remote, never gh pr create or any other gh write. If a stop-and-ask condition in the plan is hit, stop, commit what is sound, open the draft PR anyway with a '## Stopped' section naming the question, and print PR_URL. Never print a secret: FORGE_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in your environment are secrets - never echo, log or write them; only tools/forge.sh reads FORGE_TOKEN."
-          printf '%s' "$prompt" > "$logs/prompt.txt"
-          echo "running claude ($MODEL_ID) in $CHECKOUT on $branch"
-          set +e
-          claude -p "$prompt" --model "$MODEL_ID" --dangerously-skip-permissions --output-format text 2>&1 | tee "$logs/code.out.log" | tail -n 40
-          rc=${PIPESTATUS[0]}
-          set -e
-          pr=$(grep -Eo "PR_URL=$FORGE/[^ ]+/pulls/[0-9]+" "$logs/code.out.log" | tail -n1 | cut -d= -f2- || true)
-          { echo "rc=$rc"; echo "pr=$pr"; echo "logs=$logs"; } >> "$GITHUB_OUTPUT"
-          # Adversarial read of the diff, read-only, with the CI home's codex login.
-          out="/tmp/codex-check-$RUN_ID.md"
-          HOME=/home/gk1016/ci-home codex exec --sandbox read-only --ephemeral -o "$out" 'Follow claude/review/codex-adversarial.md. The change is git diff main...HEAD.' >/dev/null 2>&1 || true
-          txt=$(cat "$out" 2>/dev/null || true)
-          [ -n "$(printf '%s' "$txt" | tr -d '[:space:]')" ] || txt='codex produced no output'
-          printf '%s' "$txt" > "$logs/codex-check.md"
-          printf '%s' "$txt" | head -c 2000; echo
-          [ -n "$pr" ] || fail "code finished (rc $rc) without a forge PR_URL line"
+          $ErrorActionPreference = 'Continue'
+          $c = Get-Content (Join-Path $env:RUNNER_TEMP 'lane.json') -Raw | ConvertFrom-Json
+          $logs = Join-Path $env:RUNNER_TEMP 'logs'; New-Item -ItemType Directory -Force -Path $logs | Out-Null
+          function Fail($m) { [IO.File]::WriteAllText((Join-Path $logs 'fail.txt'), $m, (New-Object Text.UTF8Encoding $false)); throw $m }
+          if (-not $env:CLAUDE_CODE_OAUTH_TOKEN) { Fail 'secret CLAUDE_CODE_OAUTH_TOKEN is not set' }
+          if (-not $env:DISPATCH_TOKEN) { Fail 'secret FORGE_DISPATCH_TOKEN is not set' }
+          if ($env:ANTHROPIC_API_KEY) { Remove-Item Env:ANTHROPIC_API_KEY }
+          $env:PATH = "$env:NPM_BIN;$env:PATH"
+          $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never'
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:DISPATCH_TOKEN"))
+          $co = $c.CHECKOUT
+          if (-not (Test-Path (Join-Path $co '.git'))) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $co) | Out-Null
+            git -c credential.helper= -c "http.extraHeader=Authorization: basic $auth" clone -q "$($c.FORGE)/$env:FORGE_REPO.git" $co
+            if ($LASTEXITCODE -ne 0) { Fail 'clone from the forge failed' }
+            git -C $co remote rename origin forge
+            Write-Output "cloned $co from the forge"
+          }
+          Set-Location $co
+          # one wave per checkout: a lock file, waits up to 60 min, stale past 320 min
+          $lockf = Join-Path $co '.code-wave.lock'; $me = "forge run $env:RUN_ID"; $deadline = (Get-Date).AddMinutes(60)
+          while ($true) {
+            try { $s = [IO.File]::Open($lockf, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None); $b = [Text.Encoding]::UTF8.GetBytes($me); $s.Write($b, 0, $b.Length); $s.Close(); break }
+            catch {
+              $item = Get-Item $lockf -ErrorAction SilentlyContinue
+              if ($item -and ((Get-Date) - $item.LastWriteTime).TotalMinutes -gt 320) { Remove-Item $lockf -Force -ErrorAction SilentlyContinue; continue }
+              if ((Get-Date) -gt $deadline) { Fail 'checkout busy for 60 min' }
+              Start-Sleep -Seconds 30
+            }
+          }
+          try {
+            git config user.name | Out-Null; if ($LASTEXITCODE -ne 0) { git config user.name gk1016 }
+            git config user.email | Out-Null; if ($LASTEXITCODE -ne 0) { git config user.email 44751853+gk1016@users.noreply.github.com }
+            git config credential.helper ''
+            $dirty = @(git status --porcelain --untracked-files=no | Where-Object { $_ -and $_ -notmatch $c.DIRTY_IGNORE })
+            if ($dirty.Count) { Fail "checkout has tracked edits; a human left work here:`n$($dirty -join "`n")" }
+            git -c "http.extraHeader=Authorization: basic $auth" fetch -q "$($c.FORGE)/$env:FORGE_REPO.git" main
+            if ($LASTEXITCODE -ne 0) { Fail 'fetch of main from the forge failed' }
+            git checkout -q main; if ($LASTEXITCODE -ne 0) { Fail 'git checkout main failed' }
+            git -c core.safecrlf=false merge -q --ff-only FETCH_HEAD; if ($LASTEXITCODE -ne 0) { Fail 'ff-merge of forge main failed (local main diverged)' }
+            $slug = [IO.Path]::GetFileNameWithoutExtension($env:ARG) -replace '^\d{4}-\d{2}-\d{2}-', ''
+            $branch = "code/$slug"
+            $helper = Join-Path $co 'tools\forge.ps1'
+            if (-not (Test-Path $helper)) { Fail 'tools\forge.ps1 is not on main' }
+            $env:FORGE = $c.FORGE; $env:FORGE_TOKEN = $env:DISPATCH_TOKEN
+            $fp = "powershell -NoProfile -ExecutionPolicy Bypass -File $helper"
+            $ex = "$(powershell -NoProfile -ExecutionPolicy Bypass -File $helper branch-exists $branch 2>&1 | Select-Object -Last 1)".Trim()
+            if ($ex -eq 'yes') { Fail "$branch already exists on the forge; finish or delete it first" }
+            if ($ex -ne 'no') { Fail "forge branch check failed: $ex" }
+            git checkout -q -b $branch; if ($LASTEXITCODE -ne 0) { Fail "git checkout -b $branch failed" }
+            $sib = ''; if ("$($c.SIBLINGS)".Trim()) { $sib = " Sibling checkouts the build needs: $($c.SIBLINGS)." }
+            $prompt = @(
+              "You are Claude Code running headless on the EVO-X2 (Windows, the sole build host), in $co on branch $branch (cut from main just now). There is nobody at the keyboard. This wave was started from the forge ($($c.FORGE)), not GitHub. This checkout is yours alone; never touch any other checkout of this repo on this machine.$sib",
+              "Execute $env:ARG under CLAUDE.md's Execution role, with these changes to it: no interactive Plan-mode approval - read every file the plan names first, and if the plan contradicts the code, say so in the PR body and take the smallest faithful reading; the whole plan is yours; one commit per criterion referencing the plan filename; build and test with $($c.BUILD_CMD); run the plan's verification; never run $($c.FORBIDDEN); never push main.",
+              "Pushes go to the forge only, through tools\forge.ps1: push this branch with $fp push HEAD:refs/heads/$branch. When done: run the full test suite, push this branch, write claude/reports/<plan filename>, commit it here and push the branch again the same way, then open a DRAFT PR against main on the forge: write the body to a file and run $fp pr -Title '<title>' -BodyFile <file> -Head $branch (it adds the 'WIP: ' prefix, Gitea's draft marker, and prints PR_URL=<url>) - title from the plan's first heading; body: criteria met with evidence, not met and why, deviations, needs-Graham items; no Closes line, the lane issue stays open - and print the PR URL on the last line as PR_URL=<url>.",
+              "Never git push to any GitHub remote, never gh pr create or any other gh write. If a stop-and-ask condition in the plan is hit, stop, commit what is sound, open the draft PR anyway with a '## Stopped' section naming the question, and print PR_URL. Never print a secret: FORGE_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in your environment are secrets - never echo, log or write them; only tools\forge.ps1 reads FORGE_TOKEN."
+            ) -join ' '
+            [IO.File]::WriteAllText((Join-Path $logs 'prompt.txt'), $prompt, (New-Object Text.UTF8Encoding $false))
+            Write-Output "running claude ($env:MODEL_ID) in $co on $branch"
+            & claude -p $prompt --model $env:MODEL_ID --dangerously-skip-permissions --output-format text 2>&1 |
+              ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $logs 'code.out.log') | Select-Object -Last 40
+            $rc = $LASTEXITCODE
+            $out = Get-Content (Join-Path $logs 'code.out.log') -Raw -ErrorAction SilentlyContinue
+            $pr = ''
+            if ($out -match ('PR_URL=(' + [regex]::Escape($c.FORGE) + '/\S+/pulls/\d+)')) { $pr = $Matches[1] }
+            [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "rc=$rc`npr=$pr`nlogs=$logs`n")
+            # Adversarial read of the diff from WSL with the CI home's codex login.
+            $drive = $co.Substring(0, 1).ToLower(); $win = "/mnt/$drive" + ($co.Substring(2) -replace '\\', '/')
+            $outWsl = '/tmp/codex-check-' + $env:RUN_ID + '.md'
+            $cmd = "cd '$win' && HOME=/home/gk1016/ci-home codex exec --sandbox read-only --ephemeral -o $outWsl 'Follow claude/review/codex-adversarial.md. The change is git diff main...HEAD.' >/dev/null 2>&1; cat $outWsl"
+            $txt = (wsl.exe -e bash -lc $cmd 2>&1) -join "`n"
+            if (-not $txt.Trim()) { $txt = 'codex produced no output' }
+            [IO.File]::WriteAllText((Join-Path $logs 'codex-check.md'), $txt, (New-Object Text.UTF8Encoding $false))
+            Write-Output ($txt.Substring(0, [Math]::Min(2000, $txt.Length)))
+            if (-not $pr) { Fail "code finished (rc $rc) without a forge PR_URL line" }
+          } finally {
+            if ((Get-Content $lockf -Raw -ErrorAction SilentlyContinue).Trim() -eq $me) { Remove-Item $lockf -Force -ErrorAction SilentlyContinue }
+          }
+          exit 0
 
-      # Lifecycle: done with the forge PR link, or failed with the reason and
-      # the transcript tail (no artifacts on the forge; secrets redacted).
       - id: finish
         if: always() && steps.start.outputs.held == 'true'
         env:
           ARG: ${{ steps.parse.outputs.arg }}
           PR: ${{ steps.code.outputs.pr }}
-          LOGS: ${{ steps.code.outputs.logs }}
           O_CODE: ${{ steps.code.outcome }}
           O_CLI: ${{ steps.cli.outcome }}
         run: |
-          set -u; set -a; . "$RUNNER_TEMP/lane.env"; set +a
-          redact() { sed -e "s#${FORGE_TOKEN}#***#g" -e "s#${DISPATCH_TOKEN:-__none__}#***#g" -E -e 's/(gho_|ghp_|gta_|sk-ant-|AQ\.)[A-Za-z0-9_.-]+/\1***/g'; }
-          tail=""; codex=""; reason=""
-          [ -n "$LOGS" ] && [ -f "$LOGS/code.out.log" ] && tail=$(tail -c 6000 "$LOGS/code.out.log" | redact)
-          [ -n "$LOGS" ] && [ -f "$LOGS/codex-check.md" ] && codex=$(head -c 8000 "$LOGS/codex-check.md" | redact)
-          [ -n "$LOGS" ] && [ -f "$LOGS/fail.txt" ] && reason=$(redact < "$LOGS/fail.txt")
-          if [ "$O_CODE" = success ]; then head="**code-wave build done**: $ARG -> $PR (draft on the forge)"; disc="Code (forge): PR ready for review - $PR"
-          else at=code; [ "$O_CLI" = success ] || at="claude cli"; head="**code-wave build failed** at $at: $ARG${reason:+ - $reason}"; disc="Look: forge code-wave build failed - $RUN_URL"; fi
-          f="$RUNNER_TEMP/finish.md"
-          { echo "$head"; echo; echo "Run: $RUN_URL";
-            [ -z "$codex" ] || { echo; echo "## Codex check"; echo "$codex"; }
-            [ -z "$tail" ] || { echo; echo "<details><summary>Code transcript (tail)</summary>"; echo; echo '```'; echo "$tail"; echo '```'; echo "</details>"; }; } > "$f"
-          python3 -c 'import sys,json;print(json.dumps({"body":open(sys.argv[1]).read()}))' "$f" | curl -sSf -o /dev/null -X POST -H "Authorization: token $FORGE_TOKEN" -H 'Content-Type: application/json' -d @- "$API/issues/$LANE_ISSUE/comments" || { echo "finish comment not posted"; posted=0; }
-          if [ -n "$HOOK" ]; then
-            python3 -c 'import sys,json;print(json.dumps({"content":sys.argv[1],"allowed_mentions":{"parse":[]}}))' "→ [$NAME] $disc" | curl -sS -o /dev/null -H 'Content-Type: application/json' -d @- "$HOOK" || echo "warning: discord post failed"
-          fi
-          [ "${posted:-1}" = 1 ]
+          $ErrorActionPreference = 'Continue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $c = Get-Content (Join-Path $env:RUNNER_TEMP 'lane.json') -Raw | ConvertFrom-Json
+          $logs = Join-Path $env:RUNNER_TEMP 'logs'
+          function Redact([string]$t) {
+            if ($env:FORGE_TOKEN) { $t = $t.Replace($env:FORGE_TOKEN, '***') }
+            if ($env:DISPATCH_TOKEN) { $t = $t.Replace($env:DISPATCH_TOKEN, '***') }
+            $t -replace '(gho_|ghp_|gta_|sk-ant-|AQ\.)[A-Za-z0-9_\-\.]+', '$1***'
+          }
+          $ok = $env:O_CODE -eq 'success'
+          $reason = "$(Get-Content (Join-Path $logs 'fail.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
+          $at = if ($env:O_CLI -ne 'success') { 'claude cli' } else { 'code' }
+          $tail = ''; if (Test-Path (Join-Path $logs 'code.out.log')) { $t = Get-Content (Join-Path $logs 'code.out.log') -Raw; if ($t.Length -gt 6000) { $t = $t.Substring($t.Length - 6000) }; $tail = Redact $t }
+          $codex = ''; if (Test-Path (Join-Path $logs 'codex-check.md')) { $codex = Redact (Get-Content (Join-Path $logs 'codex-check.md') -Raw); if ($codex.Length -gt 8000) { $codex = $codex.Substring(0, 8000) + "`n...(truncated)" } }
+          if ($ok) { $head = "**code-wave build done**: $env:ARG -> $env:PR (draft on the forge)"; $disc = "Code (forge): PR ready for review - $env:PR" }
+          else { $head = "**code-wave build failed** at ${at}: $env:ARG$(if ($reason) { " - $(Redact $reason)" })"; $disc = "Look: forge code-wave build failed - $($c.RUN_URL)" }
+          $body = @($head, '', "Run: $($c.RUN_URL)")
+          if ($codex) { $body += @('', '## Codex check', $codex) }
+          if ($tail) { $body += @('', '<details><summary>Code transcript (tail)</summary>', '', '```', $tail, '```', '</details>') }
+          $json = @{ body = ($body -join "`n") } | ConvertTo-Json -Compress
+          $posted = $true
+          try { Invoke-RestMethod -Uri "$($c.API)/issues/$($c.LANE_ISSUE)/comments" -Method Post -Headers @{ Authorization = "token $env:FORGE_TOKEN" } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 30 | Out-Null }
+          catch { $posted = $false; Write-Output "finish comment failed: $($_.Exception.Message)" }
+          if ($env:HOOK) {
+            $d = @{ content = (([string][char]0x2192) + " [$($c.NAME)] $disc"); allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+            try { Invoke-RestMethod -Uri $env:HOOK -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($d)) | Out-Null } catch { Write-Output 'warning: discord post failed' }
+          }
+          if (-not $posted) { throw 'finish comment not posted' }
+          exit 0
