@@ -1,21 +1,24 @@
 # edworld — repo rules
 
-TODO-APP-DESC. Build host: EVO-X2 WSL (forge runner wsl-forge).
+edworld: our fork of arturbac/edworld, an Elite Dangerous d3d11.dll proxy plugin (volumetric clouds and
+more), two builds `edworld` and `edworld_eht`. Build host: EVO-X2 Windows native (forge runner
+x2-win-compile); toolchain in `doc/fork-notes.md`, Toolchain (Windows).
 
 ## Standing workflow
 
 1. `ISSUES.md` at the repo root is the permanent ledger. Every session touching the
    app starts by reading it. Append new findings; never re-file. Closed items stay
    closed, with their evidence screenshot name.
-2. End-to-end passes are two-phase. Survey: build with `TODO-BUILD-CMD`, run the
-   verify pass with `TODO-VERIFY-CMD`, exercise every screen, record findings, fix
+2. End-to-end passes are two-phase. Survey: build with `cmake --preset edworld-release && cmake --build build/edworld-release`
+   (MSVC_ROOT=C:\winsysroot, C:\tools\llvm\bin on PATH), run the verify pass with
+   `bash tools/test.sh build/edworld-release <scratch>` (Git Bash, wine stand-in on PATH: fork-notes), exercise every screen, record findings, fix
    nothing. Then fix: by severity, smallest change, rebuild, reproduce the
    original steps, screenshot the fixed state, one commit per fix. Never fix
    during survey.
 3. Evidence screenshots: `_shots\uipass\`, named `fixed-<issue-id>.jpg`.
-4. After a fix pass: full test suite (`TODO-TEST-CMD`), push main. Never leave
+4. After a fix pass: full test suite (`bash tools/test.sh build/edworld-release <scratch>`; never where the game is installed: ISSUES W0-1), push main. Never leave
    commits unpushed on this machine.
-5. Releases only on explicit instruction. Path: TODO-RELEASE-PATH.
+5. Releases only on explicit instruction. Path: none yet.
 6. EVO-X2 is the sole build host for Windows and Linux; studio.local builds iOS
    only. devmachine02 is the game machine only, never builds.
 7. Fixes to working code: a fix touching more than three files, or changing
@@ -73,7 +76,8 @@ When you run as claude-code-action (`.github/workflows/claude.yml`, triggered by
    section says so with the error line and the PR still opens.
 4. Open a DRAFT PR (`gh pr create --draft --base main`) titled from the plan's
    first heading, with `Closes #<issue>` in the body.
-5. The runner is WSL Linux: TODO-WSL-LIMITS. The stack's build workflow checks
+5. The runner is EVO-X2 Windows native: no game on it, so nothing that needs the game
+   runs there; it has a GPU (render_test draws on it), but test_app writes Saved Games (ISSUES W0-1). The stack's build workflow checks
    the PR and its verify workflow runs the screen pass and marks it ready; list
    only click-driven checks as needs-Graham. That alone is not a block.
 6. Blocked otherwise (a stop-and-ask condition, an ambiguous criterion): comment

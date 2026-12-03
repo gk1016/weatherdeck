@@ -47,3 +47,74 @@ atmosphere-kind clouds).
 
 Decided 2026-12-03: native Windows on the EVO-X2 (runner `x2-win-compile`), not upstream's Linux cross build. The
 toolchain section is written by the W0 wave that proves it.
+
+## Toolchain (Windows)
+
+Proved by the W0 wave on 2026-12-03 (`claude/plans/2026-12-03-w0-build-and-run.md`). Nothing here needs admin or an
+installer.
+
+- **LLVM 20.1.8**, portable, in `C:\tools\llvm`: `clang+llvm-20.1.8-x86_64-pc-windows-msvc.tar.xz` from
+  `https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8` (939541912 bytes, SHA-256
+  `f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f`, the digest GitHub lists for the asset),
+  extracted with Windows' own `tar -xf <file> -C C:\tools\llvm --strip-components=1`. `clang-cl --version`:
+  `clang version 20.1.8`, `Target: x86_64-pc-windows-msvc`; `lld-link --version`: `LLD 20.1.8`.
+- **`llvm-ml64.exe`**: the Windows tarball ships only `llvm-ml.exe`; the toolchain
+  (`edplugin_common/cmake/clang-cl-msvc-sdk.cmake:25`) looks for `llvm-ml64`. `llvm-ml` picks 64-bit mode from an
+  `ml64` program name (the Linux packages ship it as a symlink), so a copy does it:
+  `copy C:\tools\llvm\bin\llvm-ml.exe C:\tools\llvm\bin\llvm-ml64.exe`.
+- **`MSVC_ROOT=C:\winsysroot`**, clang's `/winsysroot` layout made of two directory junctions (no admin, nothing
+  copied), which pass the toolchain's `IS_DIRECTORY` checks (`clang-cl-msvc-sdk.cmake:12`):
+
+      mkdir "C:\winsysroot\VC\Tools" "C:\winsysroot\Windows Kits"
+      mklink /J "C:\winsysroot\VC\Tools\MSVC" "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC"
+      mklink /J "C:\winsysroot\Windows Kits\10" "C:\Program Files (x86)\Windows Kits\10"
+
+  Behind them: MSVC 14.44.35207 (VS 2022 BuildTools) and Windows SDK 10.0.26100.0 (Include, Lib and
+  `bin\10.0.26100.0\x64\fxc.exe`, the fxc the build finds as `EDPLUGIN_COMMON_FXC`).
+- **cmake 3.31.6 and ninja 1.12.1** from the BuildTools
+  (`...\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin` and `...\CMake\Ninja`); python 3.14 (the
+  font header) on PATH.
+- **edplugin_common**: cloned beside the sources as `edplugin_common\` at the commit `edplugin_common.commit` pins.
+  gk1016/edplugin_common `f53b3f9` runs fxc directly on a Windows host (no wine); upstream `476ea21` needs wine.
+- **Build** (PowerShell, in the checkout):
+
+      $env:MSVC_ROOT = 'C:\winsysroot'
+      $env:PATH = "C:\tools\llvm\bin;<BuildTools>\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;<BuildTools>\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;$env:PATH"
+      cmake --preset edworld-release
+      cmake --build build/edworld-release
+
+  Out: `build\edworld-release\edworld\edworld.dll`, `build\edworld-release\edworld_eht\edworld_eht.dll`, and the
+  test programs under `build\edworld-release\test\`. Upstream's own warnings (unused variables, missing field
+  initializers in `src/`) remain; none is an error.
+- **Tests**: `tools/test.sh` (and `tools/doc.sh`, which it runs) unchanged, under Git Bash, with a stand-in for
+  wine first on PATH: three files in a scratch directory outside the sources (W0 used `build\wineshim\`):
+
+      wine:        p=$1; shift; [[ $p != */* && $p != *\\* && -f $p ]] && p=./$p; exec "$p" "$@"
+      wineserver:  exit 0
+      wineboot:    exit 0
+
+  each starting `#!/usr/bin/env bash`. Then, in the checkout:
+
+      PATH="<scratch>/wineshim:$PATH" EDWORLD_WINEPREFIX=<scratch>/wineprefix WINE_COMMON_TIMEOUT=300 \
+        bash tools/test.sh build/edworld-release <scratch>/test-scratch
+
+  `WINEDLLOVERRIDES` is then just an unused variable: Windows loads the `d3d11.dll` beside the exe first by itself.
+- **Danger, test_app.exe on a real Windows profile**: `test/test_app.cc:2101-2113` writes a made-up `Status.json`
+  to `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous\` (under wine that is the throwaway prefix),
+  and edworld reads it there (`SHGetKnownFolderPath(FOLDERID_SavedGames)`, `src/game_state.cc:639`, which ignores
+  a changed USERPROFILE). On a machine with the game it overwrites the game's live `Status.json`. Run `test_app`
+  only where there is no game; never on devmachine02. `render_test.exe` and `edworld_doc.exe` write nothing outside
+  their run directory.
+- **What passes natively** (W0, 2026-12-03, AMD Radeon 8060S): `render_test.exe`, 38 of 38 pictures like
+  `test/data/render/*.png` and every number check (`PASSED (0 failure(s))`); `tools/doc.sh`, every ini check. Three
+  results differ from wine, none a defect of edworld:
+  1. test_app's "the game's draws reached the runtime's re-pointed entries" fails in both builds. The test patches
+     the table of a second, bare device's context and expects the game's context to go through it: true under wine
+     (one table for every context), not on Windows' d3d11, where each context has a private table beside it (the
+     log: `context 0x...f78`, `its table at 0x...f80 (private memory)`). Every other test_app check passes; the
+     fault cases (`draw-seh`, `draw-inline`, `draw-cpp`) are logged as expected but then count as FAIL only because
+     test_app's exit code carries this one check.
+  2. "made when there is none, all comments" fails: Git for Windows' grep 3.0 drops a line's `\r` before matching,
+     so test.sh's `$'...\r$'` patterns never match; the ini is CRLF (239 lines, 239 CRs).
+  3. doc.sh's "doc/settings.md up to date" fails on line ends only: a checkout with `core.autocrlf=true` has
+     `doc/settings.md` in CRLF; the made one is LF, the text the same.
