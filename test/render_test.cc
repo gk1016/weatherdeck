@@ -35,6 +35,7 @@
 #include <format>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -65,6 +66,7 @@ namespace
     };
 
   auto operator-(vec_t a, vec_t b) -> vec_t { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+  auto operator+(vec_t a, vec_t b) -> vec_t { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
   auto operator*(vec_t a, float s) -> vec_t { return {a.x * s, a.y * s, a.z * s}; }
   auto dot(vec_t a, vec_t b) -> float { return a.x * b.x + a.y * b.y + a.z * b.z; }
   auto cross(vec_t a, vec_t b) -> vec_t { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
@@ -87,6 +89,9 @@ namespace
     float intensity{1.f};           ///< clouds_physics_intensity
     float weather{1.f};             ///< clouds_weather
     float fog{};                    ///< fog (W2), 0 = none
+    bool by_kind{true};             ///< clouds_by_kind (W3: the overrides without the kind's clouds)
+    std::uint32_t lightning{};      ///< lightning (W3), 0 = none
+    float dust{};                   ///< dust (W3), 0 = none
     float seconds{1000.f};
     float day_fade{1.f};
     float show{1.f};  ///< the picture's brightness (the night's: the aurora seen)
@@ -338,6 +343,10 @@ namespace
     settings.clouds_physics_intensity = s.intensity;
     settings.clouds_weather = s.weather;
     settings.fog = s.fog;
+    settings.clouds_by_kind = s.by_kind ? 1u : 0u;
+    settings.lightning = s.lightning;
+    settings.dust = s.dust;
+    settings.precipitation = s.snow ? s.precipitation : 0u;
     clouds_planet_t planet{};
     planet.kind = s.kind;
     planet.radius = r;
@@ -389,8 +398,9 @@ namespace
     g.ctx->PSSetShaderResources(2, 1, &g.noise);
     }
 
-  ///\brief the scene drawn: premultiplied colour and cover, width x height x 4 floats
-  auto draw(gpu_t const & g, scene_t const & s) -> std::vector<float>
+  ///\brief the scene drawn: premultiplied colour and cover, width x height x 4 floats; `depth` the scene's depth (W3), none:
+  /// nothing in front
+  auto draw(gpu_t const & g, scene_t const & s, ID3D11ShaderResourceView * depth = nullptr) -> std::vector<float>
     {
     set_scene(g, s, width, height, 1.f);
     float const clear[4]{};
@@ -398,7 +408,7 @@ namespace
     g.ctx->OMSetRenderTargets(1, &g.rtv, nullptr);
     D3D11_VIEWPORT const port{0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f};
     g.ctx->RSSetViewports(1, &port);
-    g.ctx->PSSetShaderResources(0, 1, &g.depth);
+    g.ctx->PSSetShaderResources(0, 1, depth ? &depth : &g.depth);
     g.ctx->DrawIndexed(g.index_count, 0, 0);
     g.ctx->CopyResource(g.staging, g.target);
     std::vector<float> out(width * height * 4u, 0.f);
@@ -443,6 +453,100 @@ namespace
       sum += std::fabs(a[i] - b[i]);
     return sum / static_cast<double>(a.size());
     }
+
+  ///\brief W3 (W2 finding 3): a scene's near depth for the ground fog's fixture: the ground under the eye as a plane 2 m
+  /// below it, and a box standing on it 200 m ahead (190..210 m along the level way the eye looks, 10..50 m to its
+  /// right, 60 m high). The depth reversed as the game keeps it (1 / the distance along the view, as set_scene's
+  /// projection gives it), each pixel what it shows (0 sky, 1 ground, 2 the box) and the view made of it
+  struct near_depth_t
+    {
+    std::vector<float> depth;
+    std::vector<std::uint8_t> what;
+    ID3D11ShaderResourceView * view{};
+    };
+
+  auto make_near_depth(gpu_t const & g, scene_t const & s) -> near_depth_t
+    {
+    near_depth_t n{};
+    n.depth.assign(std::size_t{width} * height, 0.f);
+    n.what.assign(std::size_t{width} * height, 0u);
+    // the camera as set_scene makes it
+    float const r{s.radius};
+    vec_t const eye{s.eye * r};
+    vec_t const forward{normalized(s.look * r - eye)};
+    vec_t const up_hint{normalized(s.eye)};
+    vec_t const right{normalized(cross(up_hint, forward))};
+    vec_t const up{cross(forward, right)};
+    float const sy{1.f / std::tan(0.5f * 1.0471976f)};
+    float const sx{sy * static_cast<float>(height) / static_cast<float>(width)};
+    vec_t const n_up{up_hint};
+    vec_t const level{normalized(forward - n_up * dot(forward, n_up))};
+    vec_t const side{cross(n_up, level)};  // to the right of the level way
+    float const lo[3]{190.f, 10.f, -2.f}, hi[3]{210.f, 50.f, 58.f};
+    for(UINT y{}; y != height; ++y)
+      for(UINT x{}; x != width; ++x)
+        {
+        float const a{((static_cast<float>(x) + 0.5f) / static_cast<float>(width) * 2.f - 1.f) / sx};
+        float const b{(1.f - (static_cast<float>(y) + 0.5f) / static_cast<float>(height) * 2.f) / sy};
+        vec_t const d{forward + right * a + up * b};  // one metre along the view a step
+        float best{1e30f};
+        std::uint8_t what{};
+        float const down{dot(d, n_up)};
+        if(down < 0.f)
+          {
+          best = 2.f / -down;
+          what = 1u;
+          }
+        float const dl[3]{dot(d, level), dot(d, side), down};
+        float t0{0.f}, t1{1e30f};
+        for(int k{}; k != 3; ++k)
+          {
+          if(std::fabs(dl[k]) < 1e-9f)
+            {
+            if(0.f < lo[k] or 0.f > hi[k])
+              t0 = 1e30f;
+            continue;
+            }
+          float const ta{lo[k] / dl[k]}, tb{hi[k] / dl[k]};
+          t0 = std::max(t0, std::min(ta, tb));
+          t1 = std::min(t1, std::max(ta, tb));
+          }
+        if(t0 <= t1 and t0 > 0.f and t0 < best)
+          {
+          best = t0;
+          what = 2u;
+          }
+        if(what != 0u)
+          {
+          n.depth[std::size_t{y} * width + x] = 1.f / best;
+          n.what[std::size_t{y} * width + x] = what;
+          }
+        }
+    D3D11_TEXTURE2D_DESC t{};
+    t.Width = width;
+    t.Height = height;
+    t.MipLevels = t.ArraySize = 1;
+    t.Format = DXGI_FORMAT_R32_FLOAT;
+    t.SampleDesc.Count = 1;
+    t.Usage = D3D11_USAGE_DEFAULT;
+    t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{n.depth.data(), width * sizeof(float), 0};
+    ID3D11Texture2D * tex{};
+    g.device->CreateTexture2D(&t, &init, &tex);
+    if(tex)
+      {
+      g.device->CreateShaderResourceView(tex, nullptr, &n.view);
+      tex->Release();
+      }
+    return n;
+    }
+
+  ///\brief how much the ground fog alone covers at each pixel: from the cover with it and without it (a = f + (1 - f) c)
+  auto fog_share(std::vector<float> const & with, std::vector<float> const & without, std::size_t pixel) -> double
+    {
+    double const a{with[pixel * 4u + 3u]}, c{without[pixel * 4u + 3u]};
+    return c < 0.999 ? (a - c) / (1. - c) : 0.;
+  }
 
   ///\brief the picture as 8 bits a channel over black (premultiplied), the colour brought up so it is seen
   auto to_rgb8(std::vector<float> const & p, float show) -> std::vector<std::uint8_t>
@@ -521,14 +625,14 @@ namespace
     return ok;
     }
 
-  constexpr UINT menu_width{640u};
-  constexpr UINT menu_height{600u};  // W1.1: 14 rows, W2: 18 (the menu's box fits)
 
   ///\brief the weather menu (src/weather_menu_draw.h) as the game gets it: Dear ImGui's D3D11 backend with edworld's
   /// shaders, the list's font, the text size of build_info_after for this height, over a sky-like gradient; the menu
   /// open on clouds_cyclones with the Storm preset's values but the tint changed (Custom), the ranges from the table
-  /// of settings (src/settings_log.cc). RGB8, menu_width x menu_height; empty when something could not be made
-  auto draw_menu(ID3D11Device * device, ID3D11DeviceContext * ctx) -> std::vector<std::uint8_t>
+  /// of settings (src/settings_log.cc). RGB8, menu_width x menu_height; empty when something could not be made. W3: the
+  /// picture's size and the line selected given (the rows scroll in a low picture, W2 finding 2)
+  auto draw_menu(ID3D11Device * device, ID3D11DeviceContext * ctx, UINT menu_width, UINT menu_height, std::size_t selected)
+    -> std::vector<std::uint8_t>
     {
     std::vector<std::uint8_t> rgb;
     D3D11_TEXTURE2D_DESC d{};
@@ -596,9 +700,9 @@ namespace
       std::array<std::string_view, weather_row_count> table_ranges{};
       for(std::size_t i{}; i != weather_row_count; ++i)
         table_ranges[i] = menu_setting_range(weather_rows[i].key);
-      menu_view_t const view{make_menu_view(now, weather_physical, 3u, 3u, "F10", table_ranges)};
+      menu_view_t const view{make_menu_view(now, weather_physical, selected, 3u, "F10", table_ranges)};
       hud_span_t const hud{hud_span(menu_width, menu_height)};
-      draw_menu_view(dl, font, size, static_cast<float>(hud.left) + std::round(size * 1.5f), std::round(sh * 0.2f), view);
+      draw_menu_view(dl, font, size, static_cast<float>(hud.left) + std::round(size * 1.5f), std::round(sh * 0.2f), view, sh - std::round(size * 1.5f));
       ImGui::Render();
       ctx->OMSetRenderTargets(1, &rtv, nullptr);
       ctx->PSSetShaderResources(1, 1, &white);
@@ -864,9 +968,47 @@ auto main(int argc, char ** argv) -> int
         {.name = "ground_rain_fog", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f},
          .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius}, .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 3u,
          .intensity = 2.f, .weather = 2.f, .fog = 0.5f},
+        // W3: the dust (0.8) on the same ground; lightning 3 on it and lightning 1 from orbit by day, each at a time a
+        // flash is live (the light worked out only then); everything: rain, fog, dust and lightning 3
+        {.name = "ground_dust", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f}, .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius},
+         .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 1u, .intensity = 2.f, .weather = 2.f, .dust = 0.8f},
+        {.name = "ground_lightning", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f},
+         .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius}, .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 1u,
+         .intensity = 2.f, .weather = 2.f, .lightning = 3u},
+        {.name = "orbit_day_2R_lightning", .kind = p.kind, .radius = p.radius, .eye = {2.f, 0.3f, 0.2f}, .look = {0.f, 0.f, 0.f}, .activity = 7.f,
+         .lightning = 1u},
+        {.name = "ground_everything", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f},
+         .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius}, .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 3u,
+         .intensity = 2.f, .weather = 2.f, .fog = 0.5f, .lightning = 3u, .dust = 0.8f},
       };
-      for(scene_t const & s: scenes)
+      for(scene_t s: scenes)
         {
+        if(s.lightning != 0u)
+          {
+          // the first time from 1000 s on (1/60 s apart) a flash is live, as clouds_values gives it
+          settings_t settings{};
+          settings.lightning = s.lightning;
+          clouds_planet_t planet{};
+          planet.kind = s.kind;
+          planet.radius = s.radius;
+          planet.kind_weight = 1.f;
+          planet.day_s = 30.f * 3600.f;
+          planet.day_fade = 1.f;
+          planet.spin = -1.f;
+          for(int i{}; i != 60 * 600; ++i)
+            {
+            clouds_frame_t now{};
+            now.seconds = 1000.f + static_cast<float>(i) / 60.f;
+            now.flicker_s = now.seconds;
+            std::array<float, clouds_value_count> v{};
+            (void)clouds_values(settings, settings, planet, now, v);
+            if(v[152] > 0.3f)
+              {
+              s.seconds = now.seconds;
+              break;
+              }
+            }
+          }
         bench_t const b{bench(g, s, bench_w, bench_h, 100)};
         std::printf("bench gpu: %s %s %ux%u: median %.3f ms, min %.3f ms, %.2f M pixels in the volume pass\n", p.name, s.name.c_str(),
                     bench_w, bench_h, b.median_ms, b.min_ms, b.megapixels);
@@ -1060,12 +1202,229 @@ auto main(int argc, char ** argv) -> int
     scene_t orbit_clear{orbit};
     orbit_clear.fog = 0.f;
     check(mean_difference(draw(g, orbit), draw(g, orbit_clear)) == 0.0, "render: no ground fog from orbit");
+    // W3 (W2 finding 3): the same fog with a near depth, the ground under the eye and a box 200 m ahead: they fade with
+    // their distance, the box far less than the sky behind it, the near ground less than the far
+    {
+    near_depth_t const fixture{make_near_depth(g, fog)};
+    check(fixture.view != nullptr, "render: the fog's near depth made (a ground plane and a box at 200 m)");
+    if(fixture.view)
+      {
+      scene_t fog_near{fog};
+      fog_near.name = "water_ground_fog_near";
+      std::vector<float> const near_p{draw(g, fog_near, fixture.view)};
+      std::vector<float> const near_dry_p{draw(g, water_dry, fixture.view)};
+      // the picture: the ground and the box drawn behind (grey-green, red-brown), the clouds and the fog over them
+      std::vector<float> shown{near_p};
+      for(std::size_t i{}; i != fixture.what.size(); ++i)
+        if(fixture.what[i] != 0u)
+          {
+          float const behind[3]{fixture.what[i] == 1u ? 0.10f : 0.30f, fixture.what[i] == 1u ? 0.13f : 0.10f, fixture.what[i] == 1u ? 0.08f : 0.06f};
+          for(std::size_t k{}; k != 3u; ++k)
+            shown[i * 4u + k] += (1.f - near_p[i * 4u + 3u]) * behind[k];
+          }
+      picture(fog_near, shown);
+      double box_near{}, box_far{}, ground_close{}, ground_far{};
+      std::size_t boxes{}, closes{}, fars{};
+      for(std::size_t i{}; i != fixture.what.size(); ++i)
+        {
+        if(fixture.what[i] == 2u)
+          {
+          box_near += fog_share(near_p, near_dry_p, i);
+          box_far += fog_share(fog_p, dry_p, i);
+          ++boxes;
+          }
+        else if(fixture.what[i] == 1u)
+          {
+          float const metres{1.f / fixture.depth[i]};
+          if(metres < 20.f)
+            {
+            ground_close += fog_share(near_p, near_dry_p, i);
+            ++closes;
+            }
+          else if(metres > 300.f)
+            {
+            ground_far += fog_share(near_p, near_dry_p, i);
+            ++fars;
+            }
+          }
+        }
+      box_near /= static_cast<double>(std::max<std::size_t>(boxes, 1u));
+      box_far /= static_cast<double>(std::max<std::size_t>(boxes, 1u));
+      ground_close /= static_cast<double>(std::max<std::size_t>(closes, 1u));
+      ground_far /= static_cast<double>(std::max<std::size_t>(fars, 1u));
+      std::printf("      fog with depth: the box (%zu px) %.4f, the sky behind it %.4f; the ground under 20 m (%zu px) %.4f, past 300 m (%zu px) %.4f\n",
+                  boxes, box_near, box_far, closes, ground_close, fars, ground_far);
+      check(boxes > 50u and box_near > 0.0 and box_near < 0.5 * box_far,
+            "render: the fog at the box 200 m away covers less than half of the fog at far depth behind it");
+      check(closes > 50u and fars > 50u and ground_close < ground_far, "render: the fog over the near ground less than over the far ground");
+      fixture.view->Release();
+      }
+    }
+    // W3 (W2 finding 1): with clouds_by_kind 0 the overrides are drawn as well, over the clouds the same on every planet
+    auto const plain{[](scene_t s) { s.by_kind = false; return s; }};
+    std::vector<float> const plain_dry_p{draw(g, plain(water_dry))};
+    check(measure(plain_dry_p).finite and measure(draw(g, plain(fog))).cover > measure(plain_dry_p).cover,
+          "render: clouds_by_kind 0: the ground fog is drawn");
+    check(mean_difference(draw(g, plain(rain)), plain_dry_p) > 0.0, "render: clouds_by_kind 0: the rain is drawn");
+    check(mean_difference(draw(g, plain(co2_snow)), draw(g, plain(on_ground("co2_ground_dry", atmosphere_kind_e::carbon_dioxide, 1u)))) > 0.0,
+          "render: clouds_by_kind 0: the forced snow is drawn");
   }
-  // the weather menu open over a picture (W1), drawn as build_info_after draws it
-  std::vector<std::uint8_t> const menu{draw_menu(g.device, g.ctx)};
-  check(menu.size() == std::size_t{menu_width} * menu_height * 3u, "render: the weather menu drawn by Dear ImGui's backend");
-  if(not menu.empty())
-    compare("weather_menu", menu, menu_width, menu_height);
+  // W3 lightning (an override, not physics): a flash under the deck at night seen from the ground, and one in a storm
+  // seen from orbit over it at night; each at a time the schedule (src/lightning.h) has a flash live where it is looked at
+  {
+    // the values clouds_values gives the scene at `seconds` (as set_scene makes them)
+    auto const values_at{[](scene_t const & s, float seconds) -> std::array<float, clouds_value_count>
+                           {
+                             settings_t settings{};
+                             settings.clouds_physics_intensity = s.intensity;
+                             settings.clouds_weather = s.weather;
+                             settings.lightning = s.lightning;
+                             clouds_planet_t planet{};
+                             planet.kind = s.kind;
+                             planet.radius = s.radius;
+                             planet.kind_weight = 1.f;
+                             planet.day_s = 30.f * 3600.f;
+                             planet.day_fade = s.day_fade;
+                             planet.spin = -1.f;
+                             clouds_frame_t now{};
+                             now.seconds = seconds;
+                             now.flicker_s = seconds;
+                             std::array<float, clouds_value_count> v{};
+                             (void)clouds_values(settings, settings, planet, now, v);
+                             return v;
+                           }};
+    // the first time from 1000 s on, in 1/60 s, when a flash `fits` (its place, its power now) is live
+    auto const find_time{[&](scene_t const & s, auto fits) -> float
+                           {
+                             for(int i{}; i != 60 * 900; ++i)
+                               {
+                               float const seconds{1000.f + static_cast<float>(i) / 60.f};
+                               std::array<float, clouds_value_count> const v{values_at(s, seconds)};
+                               for(std::size_t k{}; k != 4u; ++k)
+                                 if(v[152u + k] > 0.f and fits(vec_t{v[136u + k * 4u], v[137u + k * 4u], v[138u + k * 4u]}, v[152u + k], v))
+                                   return seconds;
+                               }
+                             return -1.f;
+                           }};
+    float const r_ammonia{atmosphere_physics_table[static_cast<std::size_t>(atmosphere_kind_e::ammonia) - 1u].radius_km * 1000.f};
+    float const ground{1.f + 2.f / r_ammonia};
+    // on the ground at night under an overcast: ammonia, whose faster turn gives bands, overcast at the equator (water's
+    // slow one clears its night side), looking west and up (the ground's east here is -z, its north +y)
+    scene_t under{.name = "ammonia_ground_lightning_night", .kind = atmosphere_kind_e::ammonia, .radius = r_ammonia, .eye = {ground, 0.f, 0.f},
+                  .look = {ground + 0.5f / r_ammonia, 0.f, 1.f / r_ammonia}, .sun = {-1.f, 0.f, 0.f}, .activity = 3.f, .field = 1.f,
+                  .aurora = false, .intensity = 2.f, .weather = 2.f, .show = 2.f};
+    under.lightning = 2u;
+    // a flash about the eye, ahead (west: east offset under 0) within 45 degrees, seen 10..45 degrees up (a third of the
+    // way up the layer, as the shader puts it), half its power or more
+    under.seconds = find_time(under, [&](vec_t at, float power, auto const & v)
+                              {
+                                float const km{std::sqrt(dot(at, at)) * r_ammonia / 1000.f};
+                                float const up_km{(v[35] + 0.3f * (v[36] - v[35])) * r_ammonia / 1000.f};
+                                float const rise{std::atan2(up_km, km) * 57.29578f};
+                                return dot(at, at) < 0.25f and power > 0.5f and rise > 10.f and rise < 45.f and -at.x > std::fabs(at.y);
+                              });
+    check(under.seconds > 0.f, "render: lightning 2: a flash about the eye ahead within 15 minutes of the schedule");
+    if(under.seconds > 0.f)
+      {
+      std::vector<float> const under_p{draw(g, under)};
+      picture(under, under_p);
+      scene_t dark{under};
+      dark.lightning = 0u;
+      measure_t const lit_m{measure(under_p)}, dark_m{measure(draw(g, dark))};
+      std::printf("      lightning under the deck at %.3f s: light %.5f (cover %.4f), without %.5f\n", static_cast<double>(under.seconds), lit_m.light, lit_m.cover,
+                  dark_m.light);
+      check(lit_m.finite and lit_m.light > 2.0 * dark_m.light + 1e-6, "render: lightning lights the deck from under it at night");
+      scene_t after{under};
+      after.seconds += 2.f;
+      check(mean_difference(draw(g, after), under_p) > 0.0, "render: the flash is gone or another two seconds on");
+      }
+    // over a storm from orbit at night: the first kind with storms of water, methane, ammonia, carbon dioxide, argon,
+    // neon (the thick decks first); a flash in its first storm, the eye 4% of the radius over it, looking a little aside
+    for(atmosphere_kind_e const kind: {atmosphere_kind_e::water, atmosphere_kind_e::methane, atmosphere_kind_e::ammonia,
+                                       atmosphere_kind_e::carbon_dioxide, atmosphere_kind_e::argon, atmosphere_kind_e::neon})
+      {
+      std::string const name{std::find_if(std::begin(kinds), std::end(kinds), [&](kind_t const & k) { return k.kind == kind; })->name};
+      float const r{atmosphere_physics_table[static_cast<std::size_t>(kind) - 1u].radius_km * 1000.f};
+      scene_t storm{.name = name + "_orbit_storm_lightning", .kind = kind, .radius = r, .eye = {3.f, 0.f, 0.f}, .look = {0.f, 0.f, 0.f},
+                    .activity = 3.f, .field = 1.f, .aurora = false, .show = 2.f};
+      storm.lightning = 1u;
+      std::array<float, clouds_value_count> const v{values_at(storm, 1000.f)};
+      if(v[84] < 1.f)
+        continue;
+      vec_t const c{v[44], v[45], v[46]};
+      float const size{v[47]};
+      vec_t flash_dir{};
+      storm.seconds = find_time(storm, [&](vec_t at, float power, auto const &)
+                                {
+                                  flash_dir = at;
+                                  return dot(at, at) > 0.25f and power > 0.6f and dot(at, c) > std::cos(0.5f * size);
+                                });
+      check(storm.seconds > 0.f, ("render: lightning 1: a flash in the storm of " + name + " within 15 minutes").c_str());
+      if(storm.seconds > 0.f)
+        {
+        vec_t const aside{normalized(cross(flash_dir, std::fabs(flash_dir.y) < 0.9f ? vec_t{0.f, 1.f, 0.f} : vec_t{1.f, 0.f, 0.f}))};
+        storm.eye = flash_dir * 1.04f;
+        storm.look = flash_dir + aside * 0.01f;
+        storm.sun = flash_dir * -1.f;
+        std::vector<float> const storm_p{draw(g, storm)};
+        picture(storm, storm_p);
+        scene_t dark{storm};
+        dark.lightning = 0u;
+        measure_t const lit_m{measure(storm_p)}, dark_m{measure(draw(g, dark))};
+        std::printf("      lightning over the storm of %s at %.3f s: light %.5f (cover %.4f), without %.5f\n", name.c_str(),
+                    static_cast<double>(storm.seconds), lit_m.light, lit_m.cover, dark_m.light);
+        check(lit_m.finite and lit_m.light > dark_m.light * 1.2 + 1e-6, "render: lightning in a storm seen from orbit at night");
+        }
+      break;
+      }
+  }
+  // W3 dust (an override, not physics): a dust storm on carbon dioxide by day, on the ground looking along it, with the
+  // fog fixture's near depth (the ground and the box 200 m ahead); it moves with the low wind
+  {
+    float const r{atmosphere_physics_table[static_cast<std::size_t>(atmosphere_kind_e::carbon_dioxide) - 1u].radius_km * 1000.f};
+    float const ground{1.f + 2.f / r};
+    scene_t dust{.name = "co2_ground_dust", .kind = atmosphere_kind_e::carbon_dioxide, .radius = r, .eye = {ground, 0.f, 0.f},
+                 .look = {ground + 0.15f / r, 0.f, 1.f / r}, .activity = 3.f, .field = 1.f};
+    dust.dust = 0.8f;
+    near_depth_t const fixture{make_near_depth(g, dust)};
+    std::vector<float> const dust_p{draw(g, dust, fixture.view)};
+    std::vector<float> shown{dust_p};
+    for(std::size_t i{}; i != fixture.what.size(); ++i)
+      if(fixture.what[i] != 0u)
+        {
+        float const behind[3]{fixture.what[i] == 1u ? 0.10f : 0.30f, fixture.what[i] == 1u ? 0.13f : 0.10f, fixture.what[i] == 1u ? 0.08f : 0.06f};
+        for(std::size_t k{}; k != 3u; ++k)
+          shown[i * 4u + k] += (1.f - dust_p[i * 4u + 3u]) * behind[k];
+        }
+    picture(dust, shown);
+    scene_t clear{dust};
+    clear.dust = 0.f;
+    scene_t later{dust};
+    later.seconds += 120.f;
+    measure_t const dust_m{measure(dust_p)}, clear_m{measure(draw(g, clear, fixture.view))};
+    std::printf("      dust: cover %.4f, without %.4f\n", dust_m.cover, clear_m.cover);
+    check(dust_m.finite and dust_m.cover > clear_m.cover + 0.05, "render: the dust (0.8) covers the ground's view");
+    check(mean_difference(draw(g, later, fixture.view), dust_p) > 0.0, "render: the dust moves with the wind (two minutes on)");
+    scene_t fog_too{dust};
+    fog_too.fog = 0.3f;
+    check(mean_difference(draw(g, fog_too, fixture.view), dust_p) > 0.0, "render: the dust and the fog together");
+    scene_t plain{dust};
+    plain.by_kind = false;
+    check(measure(draw(g, plain, fixture.view)).cover > clear_m.cover, "render: clouds_by_kind 0: the dust is drawn");
+    if(fixture.view)
+      fixture.view->Release();
+  }
+  // the weather menu open over a picture (W1), drawn as build_info_after draws it; W3 (W2 finding 2): in a 480-row
+  // picture its rows scroll (the line of snow selected, rows hidden above and below, the keys' help in view), in a
+  // 1440-row one all of them show
+  for(auto const [w, h, name]: {std::tuple{640u, 480u, "weather_menu_480"}, std::tuple{960u, 1440u, "weather_menu_1440"}})
+    {
+    std::size_t const selected{1u + static_cast<std::size_t>(weather_row_e::snow)};
+    std::vector<std::uint8_t> const menu{draw_menu(g.device, g.ctx, w, h, selected)};
+    check(menu.size() == std::size_t{w} * h * 3u, (std::string{"render: the weather menu drawn by Dear ImGui's backend, "} + name).c_str());
+    if(not menu.empty())
+      compare(name, menu, w, h);
+    }
   std::printf("render: %d picture(s) in %s; %d compared with a reference, %d different%s\n", pictures, out_dir.c_str(), compared,
               differed, update ? " (references made again)" : "");
   std::printf(failures ? "FAILED (%d failure(s))\n" : "PASSED (%d failure(s))\n", failures);

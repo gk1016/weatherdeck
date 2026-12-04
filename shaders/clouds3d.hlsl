@@ -110,12 +110,28 @@ cbuffer clouds : register(b4)
   float cloud_spare;
   // W2 (src/precipitation.h, overrides, not physics): what falls drawn as crystals (0) or as rain's streaks (1), then the
   // ground fog: how thick (0 = none, 1 = 1 km to see), its height (e times thinner each fog_height_m up) and how high the
-  // eye stands over the ground (Status.json; under 0: not known, the planet's mean radius taken for the ground). 132
+  // eye stands over the ground (Status.json; under 0: not known, the planet's mean radius taken for the ground). The
   // floats in all: clouds_value_count, checked against this declaration by render_test
   float precip_streak;
   float fog_amount;
   float fog_height_m;
   float fog_eye_m;
+  // W3 (W2 finding 1): the planet the overrides are drawn for when the kind's clouds are not (clouds_by_kind 0, or no
+  // kind known) - the planet the clouds are for, by its radius (0 = none: the overrides only with the kind's clouds, as
+  // before) - and how far they have come in, 0..1
+  float override_radius;
+  float override_fade;
+  // W3 lightning (src/lightning.h, an override, not physics): 1 = the flashes about the eye lit only in a storm
+  // (lightning 1); then up to four flashes live now, each where it is (xyz: a direction from the planet's centre in its
+  // frame, a storm's; shorter than 0.5: east and north in radians from the ground under the eye) and its size (w, times
+  // the reach of its light, flash_reach_layers below), then how bright each is now (0 = none; the strikes' envelope worked out on the CPU)
+  float flash_storms_only;
+  float override_spare1;
+  float4 flash_at[4];
+  float4 flash_power;
+  // W3 dust (an override, not physics): how thick (0 = none, 1 = 500 m to see at the ground) and its colour 0..1
+  float dust_amount;
+  float3 dust_tint;
   };
 
 Texture2D<float> scene_depth : register(t0);
@@ -944,6 +960,17 @@ static const float rain_shutter_s = 0.04f;
 static const float rain_drop_m = 0.001f;
 static const float rain_glass = 0.6f;
 
+// W3 (W2 finding 1): how much of the overrides (what falls, the ground fog, the dust, the lightning) is drawn over the
+// planet of this radius: the kind's weight where the kind's clouds are drawn, as before; elsewhere the weight of the
+// planet the clouds are for (override_radius, set only while an override is on), so they do not vanish with
+// clouds_by_kind 0
+float override_weight(float planet, float kind)
+  {
+  if(kind > 0.f)
+    return kind;
+  return abs(planet - override_radius) < 4.f ? override_fade : 0.f;
+  }
+
 float4 snow_along(ps_in input, float3 ray, float3 centre)
   {
   // snow_parts: the crystals 1, the haze 2, and 4 on foot
@@ -955,10 +982,11 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
   bool with_haze = parts > 1.5f;
   float planet = frame_rows[126].x;
   float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  float present = override_weight(planet, kind);
   // near that planet's ground only (Status.json says on foot outdoors or in a craft, but the planet is the one whose
   // kind was read): in a craft up to 5 km over the planet's mean radius; on foot wherever the ground stands (a pad lies
   // up to 6.3 km over the mean radius, research of 2026-10-10, C21)
-  if(kind <= 0.f || (!on_foot && length(centre) - planet > 5000.f))
+  if(present <= 0.f || (!on_foot && length(centre) - planet > 5000.f))
     return 0.f;
   float inverse_square = 1.f / dot(object_rows[9].xyz, object_rows[9].xyz);
   float3 eye_model = -(object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
@@ -991,7 +1019,7 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
   if(day <= 0.f)
     return 0.f;
   float3 tint = lerp(float3(1.f, 1.f, 1.f), float3(cloud_tint_r, cloud_tint_g, cloud_tint_b), kind);
-  float3 light = frame_rows[293].xyz * tint * day * kind * frame_rows[90].y;
+  float3 light = frame_rows[293].xyz * tint * day * present * frame_rows[90].y;
 
   float3 ray_model = normalize((object_rows[9].xyz * ray.x + object_rows[10].xyz * ray.y + object_rows[11].xyz * ray.z) * inverse_square);
   float toward = saturate(dot(ray_model, sun_model));
@@ -1110,7 +1138,8 @@ float4 fog_along(ps_in input, float3 ray, float3 centre)
     return 0.f;
   float planet = frame_rows[126].x;
   float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
-  if(kind <= 0.f)
+  float present = override_weight(planet, kind);
+  if(present <= 0.f)
     return 0.f;
   float eye_r = length(centre);
   float eye_height = eye_r / planet - 1.f;
@@ -1151,12 +1180,162 @@ float4 fog_along(ps_in input, float3 ray, float3 centre)
     t0 = t1;
     h0 = h1;
     }
-  float covered = (1.f - exp(-optical * fog_amount * fog_most_per_m)) * near_weight * kind;
+  float covered = (1.f - exp(-optical * fog_amount * fog_most_per_m)) * near_weight * present;
   float3 sun = -frame_rows[291].xyz;
   float day = saturate(dot(-centre / eye_r, sun) * 4.f + 0.3f);
   float toward = saturate(dot(ray, sun));
   float3 tint = lerp(float3(1.f, 1.f, 1.f), float3(cloud_tint_r, cloud_tint_g, cloud_tint_b), kind);
   float3 light = frame_rows[293].xyz * tint * day * frame_rows[90].y;
+  return float4(light * covered * (0.1f + 0.13f * toward), covered);
+  }
+
+// W3 lightning (an override, not physics): a flash lights the cloud about its point, e times less at flash_reach from
+// it and e^4 at twice (the layer's thickness times flash_reach_layers, held to 2..8 km, times the flash's own size), in a
+// blue-white light of its own in the game's units (the star's light is about 470 there), at night as by day
+static const float flash_reach_layers = 0.8f;
+static const float flash_reach_least_m = 2000.f;
+static const float flash_reach_most_m = 8000.f;
+static const float3 flash_light = float3(0.75f, 0.85f, 1.f) * 400.f;
+
+// W3 lightning: the flashes' own light, not the star's (as bright at night), per unit of the clouds' cover, worked out
+// once for the ray apart from the clouds' march (which it leaves as it was): each live flash's point in the planet's
+// frame (in radii), a third of the way up the layer (a flash about the eye placed from the ground under it); its light
+// from where the ray comes nearest to it in the layer (its way through the layer as clouds_along has it); with lightning
+// 1 only in a storm (how far the ray's middle is in one, as clouds_along's)
+float3 lightning_along(float3 ray, float3 centre)
+  {
+  float planet = frame_rows[126].x;
+  float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  float bottom = planet * (1.f + lerp(cloud_bottom, cloud_kind_bottom, kind));
+  float top = planet * (1.f + lerp(cloud_top, cloud_kind_top, kind));
+  float along = dot(ray, centre);
+  float3 aside = centre - ray * along;
+  float miss = dot(aside, aside);
+  if(miss >= top * top)
+    return 0.f;
+  float half_top = sqrt(top * top - miss);
+  float enter = max(along - half_top, 0.f);
+  float leave = along + half_top;
+  float anchor = along;
+  if(miss < bottom * bottom)
+    {
+    float half_bottom = sqrt(bottom * bottom - miss);
+    if(along - half_bottom > 0.f)
+      {
+      leave = min(leave, along - half_bottom);
+      anchor = along - half_bottom;
+      }
+    else
+      {
+      enter = max(enter, along + half_bottom);
+      anchor = along + half_bottom;
+      }
+    }
+  if(leave <= enter)
+    return 0.f;
+  float inverse_square = 1.f / dot(object_rows[9].xyz, object_rows[9].xyz);
+  float3 turned_ray = (object_rows[9].xyz * ray.x + object_rows[10].xyz * ray.y + object_rows[11].xyz * ray.z) * inverse_square;
+  float3 turned_centre = (object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
+  float in_storm = 1.f;
+  if(flash_storms_only > 0.5f)
+    {
+    float3 middle = ray * max(anchor, 0.f) - centre;
+    float3 middle_dir = normalize(object_rows[9].xyz * middle.x + object_rows[10].xyz * middle.y + object_rows[11].xyz * middle.z);
+    float eye = 1.f, wall = 0.f, inner = 0.f, wallness = 0.f;
+    float3 inward = 0.f;
+    storms(middle_dir, kind, 0.5f, eye, wall, inner, wallness, inward, all_storms);
+    in_storm = saturate(inner * 3.f);
+    if(in_storm <= 0.f)
+      return 0.f;
+    }
+  float3 under = normalize(-turned_centre);
+  float3 east = cross(float3(0.f, 1.f, 0.f), under);
+  east = dot(east, east) > 1e-6f ? normalize(east) : float3(1.f, 0.f, 0.f);
+  float3 north = cross(under, east);
+  float flash_r = (bottom + 0.3f * (top - bottom)) / planet;
+  float flash_reach = clamp(flash_reach_layers * (top - bottom), flash_reach_least_m, flash_reach_most_m) / planet;
+  float ray_square = max(dot(turned_ray, turned_ray), 1e-30f);
+  float glow = 0.f;
+  [unroll]
+  for(int j = 0; j != 4; ++j)
+    {
+    float3 f = flash_at[j].xyz;
+    float3 point_at = (dot(f, f) < 0.25f ? normalize(under + east * f.x + north * f.y) : f) * flash_r;
+    float nearest = clamp(dot(point_at + turned_centre, turned_ray) / ray_square, enter, leave);
+    float3 off = (turned_ray * nearest - turned_centre - point_at) / (flash_reach * max(flash_at[j].w, 0.1f));
+    glow += flash_power[j] * exp(-dot(off, off));
+    }
+  return glow * in_storm * flash_light * frame_rows[90].y;
+  }
+
+// the dust (W3, an override, not physics): a low dense layer the ground fog's way (its own function, so the fog draws
+// as it did): thick at the ground and e times thinner each dust_heights x fog_height_m up, along the ray to the scene,
+// the ground's sphere or fog_reach_m in fog_segments pieces; each piece's density noised by a slow field of patches about
+// dust_cell_m across, blown with the clouds' clock at the layer's low wind (each planet its own way, as the clouds), 0.3..1.7
+// times the mean. Lit by the star in dust_tint, none at night (it then only hides); near the ground only
+static const float dust_most_per_m = 0.006f;  // dust_amount 1: e^-3 in 500 m at the ground
+static const float dust_heights = 3.f;
+static const float dust_cell_m = 1200.f;
+
+float4 dust_along(ps_in input, float3 ray, float3 centre)
+  {
+  float planet = frame_rows[126].x;
+  float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  float present = override_weight(planet, kind);
+  if(present <= 0.f)
+    return 0.f;
+  float eye_r = length(centre);
+  float eye_height = eye_r / planet - 1.f;
+  float near_weight = cloud_mode >= 1.5f ? 0.f : cloud_mode >= 0.5f ? 1.f : 1.f - smoothstep(cloud_near_from, cloud_near_to, eye_height);
+  if(near_weight <= 0.f)
+    return 0.f;
+  float ground = fog_eye_m >= 0.f ? max(eye_r - fog_eye_m, 0.5f * planet) : planet;
+  float way = fog_reach_m;
+  float4 clip_ray = frame_rows[270] * ray.x + frame_rows[271] * ray.y + frame_rows[272] * ray.z;
+  float scene = scene_depth.Load(int3(input.pos.xy * cloud_pixel, 0));
+  float slope = clip_ray.z - scene * clip_ray.w;
+  float at_eye = frame_rows[273].z - scene * frame_rows[273].w;
+  if(slope < 0.f && at_eye > 0.f)
+    way = min(way, at_eye / -slope);
+  float along = dot(ray, centre);
+  float3 aside = centre - ray * along;
+  float miss = dot(aside, aside);
+  if(miss < ground * ground)
+    {
+    float into = along - sqrt(ground * ground - miss);
+    if(into > 0.f)
+      way = min(way, into);
+    }
+  float height = max(fog_height_m, 1.f) * dust_heights;
+  // the field's place: the planet's frame, turned with the low wind about its axis as the clouds' lowest part
+  float inverse_square = 1.f / dot(object_rows[9].xyz, object_rows[9].xyz);
+  float3 turned_ray = (object_rows[9].xyz * ray.x + object_rows[10].xyz * ray.y + object_rows[11].xyz * ray.z) * inverse_square;
+  float3 turned_centre = (object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
+  float3 seed = frac(planet / float3(977.f, 1543.f, 2111.f)) * 50.f;
+  float wind_angle = (seed.x > 25.f ? 1.f : -1.f) * cloud_wind_seconds / planet * cloud_wind_low;
+  float optical = 0.f;
+  float t0 = 0.f;
+  float h0 = max(eye_r - ground, 0.f);
+  [unroll]
+  for(int i = 1; i <= fog_segments; ++i)
+    {
+    float f = (float)i / fog_segments;
+    float t1 = way * f * f;
+    float h1 = max(length(ray * t1 - centre) - ground, 0.f);
+    float rise = h1 - h0;
+    float mean = abs(rise) > 1e-3f * height ? height * (exp(-h0 / height) - exp(-h1 / height)) / rise : exp(-h0 / height);
+    float3 middle = turned_ray * (0.5f * (t0 + t1)) - turned_centre;
+    float3 place = blown(normalize(middle), wind_angle) * (planet / dust_cell_m) + seed;
+    float patches = 0.3f + 1.4f * fbm(place, 2) / 0.75f;
+    optical += (t1 - t0) * mean * patches;
+    t0 = t1;
+    h0 = h1;
+    }
+  float covered = (1.f - exp(-optical * dust_amount * dust_most_per_m)) * near_weight * present;
+  float3 sun = -frame_rows[291].xyz;
+  float day = saturate(dot(-centre / eye_r, sun) * 4.f + 0.3f);
+  float toward = saturate(dot(ray, sun));
+  float3 light = frame_rows[293].xyz * dust_tint * day * frame_rows[90].y;
   return float4(light * covered * (0.1f + 0.13f * toward), covered);
   }
 
@@ -1167,6 +1346,9 @@ float4 ps_main(ps_in input) : SV_TARGET
   if(dot(input.view - centre, ray) <= 0.f)
     discard;
   float4 clouds = clouds_along(input, ray, centre);
+  // the lightning (W3) lights the clouds the ray found, as much as it found; none live: nothing added
+  if(dot(flash_power, 1.f) > 0.f)
+    clouds.rgb += lightning_along(ray, centre) * clouds.a;
   float eye_under;
   float3 aurora = aurora_along(input, ray, centre, eye_under);
   // the aurora only gives light: from under the clouds it shows through their gaps, from over them it stands in front
@@ -1176,6 +1358,12 @@ float4 ps_main(ps_in input) : SV_TARGET
     {
     float4 fog = fog_along(input, ray, centre);
     result = fog + (1.f - fog.a) * result;
+    }
+  // the dust (W3) before them and the fog; none (0) leaves them as they were
+  if(dust_amount > 0.f)
+    {
+    float4 dust = dust_along(input, ray, centre);
+    result = dust + (1.f - dust.a) * result;
     }
   // the snow and its haze stand before the clouds, near the eye
   float4 snow = snow_along(input, ray, centre);

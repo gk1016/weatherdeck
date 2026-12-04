@@ -185,6 +185,9 @@ namespace edworld
       case weather_row_e::precipitation_gain: return s.precipitation_gain;
       case weather_row_e::fog: return s.fog;
       case weather_row_e::fog_height: return s.fog_height_m;
+      case weather_row_e::lightning: return static_cast<float>(s.lightning);
+      case weather_row_e::lightning_gain: return s.lightning_gain;
+      case weather_row_e::dust: return s.dust;
       case weather_row_e::count: break;
       }
     return 0.f;
@@ -215,6 +218,10 @@ namespace edworld
       case weather_row_e::precipitation_gain: s.precipitation_gain = v; break;
       case weather_row_e::fog: s.fog = v; break;
       case weather_row_e::fog_height: s.fog_height_m = v; break;
+      // a whole number 0..3 (NaN and below 0 as 0)
+      case weather_row_e::lightning: s.lightning = v > 0.f ? static_cast<std::uint32_t>(std::min(v, 3.f) + 0.5f) : 0u; break;
+      case weather_row_e::lightning_gain: s.lightning_gain = v; break;
+      case weather_row_e::dust: s.dust = v; break;
       case weather_row_e::count: break;
       }
     }

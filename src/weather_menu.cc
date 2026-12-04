@@ -323,7 +323,8 @@ namespace edworld
       hud_span_t const hud{hud_span(width, height)};
       float const x{static_cast<float>(hud.left) + std::round(size * 1.5f)};
       float const y{std::round(static_cast<float>(height) * 0.2f)};
-      draw_menu_view(dl, font, size, x, y, view);
+      // W3: no lower than the HUD part's bottom, as far in as from its left (the rows scroll, the keys' help shown)
+      draw_menu_view(dl, font, size, x, y, view, static_cast<float>(height) - std::round(size * 1.5f));
       }
 
     ///\brief after a fault in the menu (its guard then off for the session, said once): closed, nothing pending

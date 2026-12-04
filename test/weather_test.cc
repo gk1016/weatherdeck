@@ -69,11 +69,21 @@ namespace
     check(value(3, weather_row_e::precipitation) == 3.f and value(3, weather_row_e::fog) == 0.3f
             and value(3, weather_row_e::precipitation_gain) == 1.f and value(3, weather_row_e::fog_height) == 300.f,
           "presets: Storm rains (precipitation 3) with fog 0.3 (W2)");
-    check(weather_presets.size() == 5u and weather_presets[4].name == "Fog" and value(4, weather_row_e::fog) > 0.f
+    check(weather_presets.size() == 7u and weather_presets[4].name == "Fog" and value(4, weather_row_e::fog) > 0.f
             and value(4, weather_row_e::precipitation) == 0.f,
           "presets: Fog, a new preset with the fog on and nothing falling (W2)");
     check(value(0, weather_row_e::precipitation) == 0.f and value(0, weather_row_e::fog) == 0.f,
           "presets: Physical: precipitation physical, no fog (W2)");
+    check(value(3, weather_row_e::lightning) == 1.f and value(0, weather_row_e::lightning) == 0.f and value(0, weather_row_e::dust) == 0.f
+            and value(0, weather_row_e::lightning_gain) == 1.f,
+          "presets: Storm gains lightning 1; Physical: no lightning, no dust (W3)");
+    check(weather_presets[5].name == "Thunderstorm" and value(5, weather_row_e::precipitation) == 3.f and value(5, weather_row_e::fog) == 0.3f
+            and value(5, weather_row_e::lightning) == 3.f and value(5, weather_row_e::cyclones) == 1.f
+            and value(5, weather_row_e::physics_intensity) == 2.f and value(5, weather_row_e::dust) == 0.f,
+          "presets: Thunderstorm: rain, fog 0.3, lightning 3, cyclones 1, intensity 2 (W3)");
+    check(weather_presets[6].name == "Dust storm" and value(6, weather_row_e::dust) > 0.5f and value(6, weather_row_e::lightning) == 0.f
+            and value(6, weather_row_e::precipitation) == 0.f,
+          "presets: Dust storm: the dust up, nothing falling, no lightning (W3)");
     bool distinct{true};
     for(std::size_t p{}; p != weather_presets.size(); ++p)
       distinct = distinct and weather_preset_of(weather_presets[p].values) == p;
@@ -122,8 +132,8 @@ namespace
         continue;
       auto const row{static_cast<weather_row_e>(i)};
       std::vector<float> values;
-      for(std::uint32_t k{}; static_cast<float>(k) <= r.high * static_cast<float>(r.per) + 0.5f; ++k)
-        values.push_back(static_cast<float>(k) / static_cast<float>(r.per));
+      for(std::uint32_t k{}; static_cast<float>(k * r.unit) <= r.high * static_cast<float>(r.per) + 0.5f; ++k)
+        values.push_back(static_cast<float>(k * r.unit) / static_cast<float>(r.per));
       for(float const v: {r.low + 0.003f, r.high - 0.003f, r.high + 0.05f, r.high + 2.f, 6.f, 1e20f})
         values.push_back(v);
       for(float const v: values)
@@ -131,7 +141,7 @@ namespace
           for(bool const coarse: {false, true})
             {
             float const n{weather_step(row, v, direction, coarse)};
-            float const most{static_cast<float>(coarse ? r.coarse : 1u) / static_cast<float>(r.per) + 1e-4f};
+            float const most{static_cast<float>((coarse ? r.coarse : 1u) * r.unit) / static_cast<float>(r.per) + 1e-4f};
             bool const at_bound{direction > 0 ? v >= r.high : v <= r.low};
             bool const ok{std::isfinite(n) and (at_bound ? n == v
                                                          : (direction > 0 ? n > v : n < v)
@@ -511,8 +521,8 @@ namespace
     check(std::string_view{closed_preset.title.data()} == "WEATHER   F10 closes", "view: the title names menu_key");
     check(std::string_view{closed_preset.lines[0].value.data()} == "Custom", "view: the preset's line says Custom for values of none");
     check(std::string_view{closed_preset.lines[4].value.data()} == "0.20" and closed_preset.lines[4].changed
-            and closed_preset.lines[4].label == "clouds_haze" and closed_preset.lines[4].range == ranges[3],
-          "view: a number's line: its key, its value, changed since opening, its range");
+            and closed_preset.lines[4].label == "Haze" and closed_preset.lines[4].key == "clouds_haze" and closed_preset.lines[4].range == ranges[3],
+          "view: a number's line: its label and key, its value, changed since opening, its range");
     // a row's line: 1 + its index (line 0 the preset's)
     constexpr std::size_t snow_line{1u + static_cast<std::size_t>(weather_row_e::snow)};
     constexpr std::size_t aurora_line{1u + static_cast<std::size_t>(weather_row_e::aurora)};
@@ -525,7 +535,7 @@ namespace
       {
       bool found{};
       for(std::size_t i{}; i != weather_row_count; ++i)
-        found = found or (weather_rows[i].key == key and closed_preset.lines[i + 1u].label == key);
+        found = found or (weather_rows[i].key == key and closed_preset.lines[i + 1u].key == key);
       added = added and found;
       }
     check(added, "rows: clouds_by_kind, clouds_lumps_by_layer, aurora_dance, aurora_flicker are menu lines");
@@ -535,7 +545,7 @@ namespace
       {
       bool found{};
       for(std::size_t i{}; i != weather_row_count; ++i)
-        found = found or (weather_rows[i].key == key and closed_preset.lines[i + 1u].label == key);
+        found = found or (weather_rows[i].key == key and closed_preset.lines[i + 1u].key == key);
       w2 = w2 and found;
       }
     check(w2, "rows: precipitation, precipitation_gain, fog, fog_height_m are menu lines (W2)");
@@ -563,6 +573,66 @@ namespace
     weather_set(w2_settings, weather_row_e::precipitation_gain, 2.5f);
     check(round and w2_settings.fog == 0.45f and w2_settings.fog_height_m == 1200.f and w2_settings.precipitation_gain == 2.5f,
           "rows: the W2 rows set and read their settings");
+    // W3 (W2 finding 4): every row a label of its own, not its key; the key kept beside it
+    bool labelled{true};
+    for(std::size_t i{}; i != weather_row_count; ++i)
+      labelled = labelled and not weather_rows[i].label.empty() and weather_rows[i].label != weather_rows[i].key
+                 and closed_preset.lines[i + 1u].label == weather_rows[i].label and closed_preset.lines[i + 1u].key == weather_rows[i].key;
+    auto const label_of{[](weather_row_e row) { return weather_row(row).label; }};
+    check(labelled and label_of(weather_row_e::precipitation) == "Precipitation" and label_of(weather_row_e::precipitation_gain) == "Precip. amount"
+            and label_of(weather_row_e::fog) == "Fog" and label_of(weather_row_e::fog_height) == "Fog height"
+            and label_of(weather_row_e::lightning) == "Lightning" and label_of(weather_row_e::lightning_gain) == "Lightning strength"
+            and label_of(weather_row_e::dust) == "Dust",
+          "rows: each row shows a label (Precipitation, Precip. amount, Fog, Fog height, Lightning, ...), its key beside it (W3)");
+    check(weather_step(weather_row_e::fog_height, 300.f, 1, false) == 310.f and weather_step(weather_row_e::fog_height, 300.f, -1, true) == 200.f
+            and weather_step(weather_row_e::fog_height, 13.f, 1, false) == 20.f and weather_step(weather_row_e::fog_height, 20.f, -1, false) == 10.f
+            and std::string_view{make_menu_view(weather_physical, weather_physical, 0u, 0u, "F10", ranges)
+                                   .lines[1u + static_cast<std::size_t>(weather_row_e::fog_height)].value.data()} == "300",
+          "steps: fog_height_m steps 10 m, Shift 100 m, shown in whole metres (W3, ISSUES W2-3)");
+    // W3: lightning, lightning_gain and dust; lightning by its names
+    bool w3{true};
+    for(std::string_view const key: {"lightning"sv, "lightning_gain"sv, "dust"sv})
+      {
+      bool found{};
+      for(std::size_t i{}; i != weather_row_count; ++i)
+        found = found or weather_rows[i].key == key;
+      w3 = w3 and found;
+      }
+    check(w3, "rows: lightning, lightning_gain, dust are menu lines (W3)");
+    constexpr std::size_t lightning_line{1u + static_cast<std::size_t>(weather_row_e::lightning)};
+    bool lightning_named{true};
+    for(float const v: {0.f, 1.f, 2.f, 3.f, 9.f, -2.f})
+      {
+      weather_values_t shown{weather_physical};
+      shown[static_cast<std::size_t>(weather_row_e::lightning)] = v;
+      std::string_view const text{make_menu_view(shown, weather_physical, 0u, 0u, "F10", ranges).lines[lightning_line].value.data()};
+      std::string_view const want{v >= 3.f ? "Frequent" : v >= 2.f ? "Thick cloud" : v >= 1.f ? "Storms" : "None"};
+      lightning_named = lightning_named and text == want;
+      }
+    check(lightning_named, "view: lightning shown as None, Storms, Thick cloud, Frequent (out of range held to them)");
+    settings_t w3_settings{};
+    bool w3_round{true};
+    for(float const v: {0.f, 1.f, 2.f, 3.f})
+      {
+      weather_set(w3_settings, weather_row_e::lightning, v);
+      w3_round = w3_round and w3_settings.lightning == static_cast<std::uint32_t>(v) and weather_value(w3_settings, weather_row_e::lightning) == v;
+      }
+    weather_set(w3_settings, weather_row_e::lightning_gain, 2.5f);
+    weather_set(w3_settings, weather_row_e::dust, 0.65f);
+    check(w3_round and w3_settings.lightning_gain == 2.5f and w3_settings.dust == 0.65f and weather_value(w3_settings, weather_row_e::dust) == 0.65f,
+          "rows: the W3 rows set and read their settings");
+    // W3 (W2 finding 2): the menu's window: the selected line always shown, no more lines than slots, markers counting
+    // what is hidden, all lines when they fit
+    bool windowed{true};
+    for(std::size_t slots{}; slots != 30u; ++slots)
+      for(std::size_t selected{}; selected != menu_line_count; ++selected)
+        {
+        menu_window_t const w{menu_window(menu_line_count, selected, slots)};
+        windowed = windowed and selected >= w.first and selected < w.first + w.shown and w.above == w.first
+                   and w.first + w.shown + w.below == menu_line_count
+                   and (w.scrolls ? w.shown + 2u <= std::max<std::size_t>(slots, 3u) : w.shown == menu_line_count and slots >= menu_line_count);
+        }
+    check(windowed, "view: the rows scroll: the selected line in view, at most the slots that fit, the hidden lines counted (W3)");
     menu_view_t const picking{make_menu_view(weather_physical, weather_physical, 0u, 3u, "F10", ranges)};
     check(std::string_view{picking.lines[0].value.data()} == "< Storm >" and menu_line_range(picking, 0u) == "Enter applies it (now Physical)",
           "view: on the preset's line the preset picked, Enter to apply it");
@@ -646,6 +716,149 @@ namespace
     check(s.precipitation == 3u and s.precipitation_gain == 3.f, "precipitation: held to 0..3 and its gain to 0..3");
     }
 
+  ///\brief W3 (W2 finding 1): with clouds_by_kind 0 the overrides keep the planet they are drawn for; with all of them
+  /// off the values are the pre-W3 path's (the early return: nothing past the frame's own, as an unknown kind's)
+  auto overrides_by_kind() -> void
+    {
+    clouds_planet_t p{};
+    p.kind = atmosphere_kind_e::water;
+    p.radius = 5.4e6f;
+    p.kind_weight = 0.75f;
+    p.day_s = 30.f * 3600.f;
+    p.day_fade = 1.f;
+    clouds_frame_t const f{};
+    settings_t plain{};
+    plain.clouds_by_kind = 0u;
+    settings_t unknown{};
+    clouds_planet_t p_unknown{p};
+    p_unknown.kind = atmosphere_kind_e::unknown;
+    std::array<float, clouds_value_count> a{}, b{};
+    (void)clouds_values(plain, plain, p, f, a);
+    (void)clouds_values(unknown, unknown, p_unknown, f, b);
+    check(a == b and a[132] == 0.f and a[133] == 0.f,
+          "overrides: clouds_by_kind 0 with every override off gives an unknown kind's values, nothing for the overrides (W3)");
+    bool each{true};
+    for(int which{}; which != 3; ++which)
+      {
+      settings_t s{plain};
+      if(which == 0)
+        s.precipitation = 3u;
+      else if(which == 1)
+        s.precipitation = 2u;
+      else
+        s.fog = 0.3f;
+      (void)clouds_values(s, s, p, f, a);
+      each = each and a[132] == p.radius and a[133] == p.kind_weight and a[33] == 0.f and a[34] == 0.f;
+      }
+    check(each, "overrides: clouds_by_kind 0 with rain, forced snow or fog: drawn over the planet the clouds are for (W3)");
+    settings_t kind_on{};
+    kind_on.fog = 0.3f;
+    (void)clouds_values(kind_on, kind_on, p, f, a);
+    check(a[132] == 0.f and a[33] == p.radius, "overrides: with the kind's clouds they follow the kind as before (W3)");
+    }
+
+  ///\brief W3: the lightning's schedule (src/lightning.h): the same planet and time the same flashes, a few a minute about
+  /// the eye at 1, more at 3, none at 0; each 0.1..0.4 s with one or two re-strikes; at most four live, the brightest first
+  auto lightning() -> void
+    {
+    std::uint64_t const seed{5400000u};
+    float const radius{5.4e6f};
+    cyclone_set_t const storms{cyclones_of(2.f, seed, 1.f)};
+    bool same{true};
+    for(int i{}; i != 2000; ++i)
+      {
+      double const now{1000.0 + i * 0.013};
+      lightning_live_t const a{lightning_of(3u, 1.f, seed, radius, storms, now)}, b{lightning_of(3u, 1.f, seed, radius, storms, now)};
+      same = same and a.count == b.count;
+      for(std::uint32_t k{}; same and k != a.count; ++k)
+        same = a.power[k] == b.power[k] and a.at[k].start == b.at[k].start and a.at[k].dir == b.at[k].dir;
+      }
+    check(same, "lightning: the same planet at the same time flashes the same (deterministic)");
+    // how many start in ten minutes, by source
+    auto const starts{[&](std::uint32_t mode, std::uint32_t source, std::uint64_t planet) -> int
+                        {
+                          lightning_rate_t const rate{lightning_rate(mode)};
+                          int n{};
+                          for(std::int64_t slot{}; slot != static_cast<std::int64_t>(600.0 / lightning_slot_s); ++slot)
+                            {
+                            lightning_flash_t f{};
+                            bool const storm{source < lightning_eye_source};
+                            if(lightning_flash(planet, slot, source, storm ? rate.storm : rate.eye, storm ? &storms.at[0] : nullptr, radius, f))
+                              ++n;
+                            }
+                          return n;
+                        }};
+    int const eye1{starts(1u, lightning_eye_source, seed)}, eye3{starts(3u, lightning_eye_source, seed)};
+    int const storm1{starts(1u, 0u, seed)}, eye0{starts(0u, lightning_eye_source, seed)};
+    int const other{starts(1u, lightning_eye_source, seed + 1u)};
+    std::printf("      lightning in 10 minutes: about the eye %d at 1, %d at 3, %d at 0; a storm's %d at 1; another planet %d at 1\n", eye1, eye3,
+                eye0, storm1, other);
+    check(eye1 >= 20 and eye1 <= 60, "lightning: 1 gives 2..6 flashes a minute about the eye");
+    check(eye3 >= 2 * eye1 and eye3 <= 250, "lightning: 3 gives several times more, at most 25 a minute");
+    check(eye0 == 0 and lightning_of(0u, 1.f, seed, radius, storms, 1000.0).count == 0u, "lightning: 0 gives none");
+    check(storm1 >= 30 and storm1 <= 90, "lightning: a storm flashes 3..9 times a minute at 1");
+    // each flash: its time, its strikes and its envelope; a near one within lightning_near_m, a storm's in its inner half
+    bool shaped{true};
+    float most{};
+    for(std::int64_t slot{}; slot != 4000; ++slot)
+      for(std::uint32_t source: {0u, lightning_eye_source})
+        {
+        lightning_flash_t f{};
+        if(not lightning_flash(seed, slot, source, 20.f, source == 0u ? &storms.at[0] : nullptr, radius, f))
+          continue;
+        shaped = shaped and f.duration >= 0.1f and f.duration <= 0.4f and (f.strikes == 2u or f.strikes == 3u)
+                 and f.strike_at[f.strikes - 1u] == f.duration and f.start >= static_cast<double>(slot) * lightning_slot_s
+                 and lightning_envelope(f, f.start - 0.001) == 0.f
+                 and lightning_envelope(f, f.start + f.duration + lightning_tail_s + 0.001) == 0.f
+                 and lightning_envelope(f, f.start + 0.004) > 0.99f;
+        for(double t{f.start}; t < f.start + 0.6; t += 0.002)
+          most = std::max(most, lightning_envelope(f, t));
+        if(f.about_eye)
+          shaped = shaped and std::sqrt(f.dir[0] * f.dir[0] + f.dir[1] * f.dir[1]) * radius <= lightning_near_m * 1.001f;
+        else
+          {
+          cyclone_t const & c{storms.at[0]};
+          float const along{f.dir[0] * c.x + f.dir[1] * c.y + f.dir[2] * c.z};
+          shaped = shaped and along > std::cos(0.51f * c.size);
+          }
+        }
+    check(shaped and most <= 1.f, "lightning: each flash 0.1..0.4 s with one or two re-strikes, its envelope 0..1 and none outside it");
+    bool live_ok{true};
+    std::uint32_t seen_most{};
+    for(int i{}; i != 20000; ++i)
+      {
+      lightning_live_t const l{lightning_of(3u, 2.f, seed, radius, storms, 1000.0 + i * 0.011)};
+      seen_most = std::max(seen_most, l.count);
+      for(std::uint32_t k{}; k != l.count; ++k)
+        live_ok = live_ok and l.power[k] > 0.f and l.power[k] <= 2.f and (k == 0u or l.power[k] <= l.power[k - 1u]);
+      }
+    check(live_ok and seen_most >= 2u and seen_most <= lightning_live_most, "lightning: at most four live, the brightest first, the gain applied");
+    // the values for the shader: none with lightning 0, the flashes' rows with it
+    clouds_planet_t p{};
+    p.kind = atmosphere_kind_e::water;
+    p.radius = radius;
+    p.kind_weight = 1.f;
+    p.day_s = 30.f * 3600.f;
+    p.day_fade = 1.f;
+    settings_t s{};
+    std::array<float, clouds_value_count> v{};
+    bool off_zero{true}, some_on{};
+    for(int i{}; i != 3000; ++i)
+      {
+      clouds_frame_t f{};
+      f.flicker_s = 1000.0 + i * 0.05;
+      f.seconds = static_cast<float>(f.flicker_s);
+      s.lightning = 0u;
+      (void)clouds_values(s, s, p, f, v);
+      for(std::size_t k{134u}; k != 156u; ++k)
+        off_zero = off_zero and (k == 135u or v[k] == 0.f);
+      s.lightning = 2u;
+      (void)clouds_values(s, s, p, f, v);
+      some_on = some_on or v[152] > 0.f;
+      }
+    check(off_zero and some_on, "lightning: 0 leaves the flashes' values 0, 2 fills them");
+    }
+
   auto keys() -> void
     {
     bool round_trip{true};
@@ -673,6 +886,8 @@ auto main(int argc, char ** argv) -> int
   std::printf("weather_test: scratch %s\n", argv[1]);
   presets();
   precipitation();
+  overrides_by_kind();
+  lightning();
   keys();
   rows();
   steps();

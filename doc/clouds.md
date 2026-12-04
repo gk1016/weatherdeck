@@ -256,8 +256,10 @@ hide those behind them. `snow_gain` scales how many.
 
 ## Overrides (not physical)
 
-Everything above follows the physics of the atmosphere's kind. Two settings (W2, 2026-12-03) put weather there by the
-player's choice instead; with their defaults nothing changes.
+Everything above follows the physics of the atmosphere's kind. These settings (W2 and W3, 2026-12-03) put weather there
+by the player's choice instead; with their defaults nothing changes. They are drawn on whatever planet the clouds are
+drawn for: the kind's planet, or with `clouds_by_kind` 0 (or no kind known) the planet the clouds are for, read the same
+way (before W3 they vanished with `clouds_by_kind` 0).
 
 **`precipitation`**: `0` physical (the snow above, byte for byte as before), `1` nothing falls, `2` snow and `3` rain
 on any planet whose kind is known. Rain cannot fall on these planets: every landable atmosphere lies below its gas'
@@ -277,4 +279,27 @@ ground or the ship the scene's depth gives, so they fade with distance, in the c
 star's light, dark at night. It is drawn near the ground only, over the same heights where the clouds go from near to
 far (`clouds_near_from` .. `clouds_near_to`), never from orbit.
 
-The weather menu's `Storm` preset sets rain and a fog of 0.3; `Fog` a thick, low fog (0.7, 150 m).
+**`lightning`** (0 none, 1 in storms only, 2 anywhere under thick cloud, 3 frequent) and **`lightning_gain`** (0..3):
+flashes inside the clouds. They are scheduled on the CPU (`src/lightning.h`) from a hash of the planet's radius and a
+0.25 s slot of the clouds' clock, so the same planet at the same time flashes the same way. The sources are each storm
+of the planet (a flash somewhere in its inner half) and the sky about you (a flash within 40 km of the ground under
+you); with `1` the flashes about you light only where your ray's middle is in a storm, and a planet without the kind's
+storms (`clouds_by_kind` 0, `clouds_cyclones` 0, its day not read) has only those. A storm flashes about 6 times a
+minute and the sky about you about 4 (at `3`: 20 and 15). Each flash lasts 0.1 to 0.4 s: a first strike and one or two
+re-strikes, each rising in 4 ms and dying e times in 35 ms. The four brightest live ones go to the shader. Each lights
+the cloud about its point, a third of the way up the layer, falling off as a Gaussian of 0.8 times the layer's
+thickness (held to 2..8 km, times the flash's own 0.7..1.3); the light is blue-white, its own (about the star's level in
+the game's units, so as bright at night), and as strong as the cover your ray found in the clouds. It is worked out
+once for the ray, where it comes nearest each flash in the layer, apart from the clouds' march, which stays as it
+was. No light falls on the ground or the ships (the game's shaders are not touched), and there are no bolts and no
+sound.
+
+**`dust`** (0..1) and **`dust_tint`** (RRGGBB, a grey-tan `A8957A` by default): a dust storm, drawn the ground fog's way
+(the way to the scene, the ground's sphere or 200 km, 8 pieces, near the ground only), three times as high as
+`fog_height_m`, thicker (`1`: 500 m to see at the ground), its density in each piece noised by patches about 1.2 km
+across (0.3 to 1.7 times the mean), blown about the planet's axis with the clouds' clock at the layer's low wind. It is
+lit by the star in `dust_tint` and only darkens at night. With the fog it stands in front of it.
+
+The weather menu's `Storm` preset sets rain, a fog of 0.3 and lightning in its storms; `Fog` a thick, low fog (0.7,
+150 m); `Thunderstorm` rain, a fog of 0.3, frequent lightning, storms and intensity 2; `Dust storm` dust 0.8 under thin
+clouds (intensity 0.5).

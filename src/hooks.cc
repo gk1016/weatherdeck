@@ -5415,7 +5415,7 @@ namespace edworld
       // edge, the haze) and 33..42 (the atmosphere's kind) are written again for each draw, as they change while the game
       // runs, 43 the lumps' size, 44..85 the storms, 86..91 the lumps by the layer and the weather, 92..111 the aurora,
       // 112..123 the snow, 124..127 the weather's R/L before the day was read and how far it has come in, 128..131 the
-      // precipitation's streaks and the ground fog (W2)
+      // precipitation's streaks and the ground fog (W2), 132..135 the overrides' planet without the kind's clouds (W3)
       float const values[clouds_value_count]{
         start_fields().clouds_bottom, start_fields().clouds_top, start_fields().clouds_cover, start_fields().clouds_light,
         clouds_steps_held(start_fields().clouds_steps), start_fields().clouds_density, start_fields().clouds_opacity, start_fields().clouds_top_gain,
@@ -5423,7 +5423,7 @@ namespace edworld
         start_fields().clouds_detail_range, start_fields().clouds_detail_edge, start_fields().clouds_detail_gap, 0.f,
         start_fields().clouds_wind_low / 3.6f, start_fields().clouds_wind_high / 3.6f, 1.f, 0.f,
         0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f
-      };  // the rest, 44..131, zero
+      };  // the rest, 44 on, zero
       static_assert(sizeof values == sizeof clouds.volume_values and sizeof values == clouds_value_count * sizeof(float));
       std::memcpy(clouds.volume_values, values, sizeof values);
       clouds.wind_start = GetTickCount64();

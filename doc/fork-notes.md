@@ -46,6 +46,18 @@ its hash, catch its draw, read what it has bound, draw ours, put the game's stat
    clouds3d.hlsl declares back from the shader's RDEF chunk. The flat layer (`clouds.hlsl`) and the aurora's code are
    untouched; with `precipitation = 0` and `fog = 0` values 128 and 129 are 0, the shader skips the fog and the
    streaks and draws as before (render_test's earlier pictures still match).
+   **W3 (2026-12-03) cbuffer change**: `clouds` (b4) grew from 132 to 160 floats (`clouds_value_count`,
+   `src/clouds_values.h`): 132 `override_radius` and 133 `override_fade` (the planet the overrides are drawn for when
+   the kind's clouds are not: `clouds_by_kind` 0 or no kind; 0 unless an override is on), 134 `flash_storms_only`
+   (lightning 1), 135 spare, 136..151 `flash_at[4]` (each flash's direction from the planet's centre in its frame, or
+   east/north radians about the eye when shorter than 0.5, and its size in w), 152..155 `flash_power` (each one's
+   brightness now; the envelope is worked out on the CPU, `src/lightning.h`), 156 `dust_amount`, 157..159 `dust_tint`.
+   The same size checks: `static_assert(clouds_value_count % 4 == 0)`, the `static_assert` on both CPU arrays in
+   `hooks.cc`, and render_test's read of the RDEF chunk (`ok  : render: clouds3d.hlsl's cbuffer `clouds` is
+   clouds_value_count (160) floats`). The flat layer (`clouds.hlsl`) has its own 4-float buffer at b4 and shares none
+   of this. With every override off the values past 131 are 0 and the shader draws as before: the 42 pictures of
+   before W3 byte for byte (the lightning is added in `ps_main` after the clouds' march, `lightning_along`, because any
+   code after the march inside `clouds_along` moved one channel of one pixel of `water_limb.png` by 1).
 
 Two builds of one source: `edworld` and `edworld_eht` (`EDWORLD_EHT` defined; adds the galaxy-map hook and the
 atmosphere-kind clouds).

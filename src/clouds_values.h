@@ -1,11 +1,12 @@
-// edworld: the clouds' constant buffer (clouds3d.hlsl's `clouds` at b4, 132 floats) made of the settings, the planet
-// as read and the frame. One place for the game's draw (hooks.cc, from what it read) and the render test
+// edworld: the clouds' constant buffer (clouds3d.hlsl's `clouds` at b4, clouds_value_count floats) made of the settings, the
+// planet as read and the frame. One place for the game's draw (hooks.cc, from what it read) and the render test
 // (test/render_test.cc, from a scene of its own), so the test draws what the game gets.
 #pragma once
 
 #include "atmosphere_kind.h"
 #include "aurora.h"
 #include "fits.h"
+#include "lightning.h"
 #include "runtime.h"
 
 #include <algorithm>
@@ -15,9 +16,10 @@
 
 namespace edworld
   {
-  ///\brief 128 before W2, then 128..131 the precipitation's streaks and the ground fog; whole rows of four floats (a
-  /// constant buffer is a multiple of 16 bytes), the same size as clouds3d.hlsl declares (render_test reads it back)
-  inline constexpr std::size_t clouds_value_count{132u};
+  ///\brief 128 before W2, then 128..131 the precipitation's streaks and the ground fog, W3 132..135 the planet the
+  /// overrides are drawn for without the kind's clouds, 136..155 the lightning's flashes, 156..159 the dust; whole rows of four floats (a constant buffer is a multiple of 16
+  /// bytes), the same size as clouds3d.hlsl declares (render_test reads it back)
+  inline constexpr std::size_t clouds_value_count{160u};
   static_assert(clouds_value_count % 4u == 0u);
 
   ///\brief the planet the clouds are for, as read off the game (hooks.cc) or set by a test
@@ -102,9 +104,41 @@ namespace edworld
     s.precipitation_gain = std::clamp(s.precipitation_gain, 0.f, 3.f);
     s.fog = s.fog > 0.f ? std::min(s.fog, 1.f) : 0.f;  // NaN as 0, as clouds_values takes it
     s.fog_height_m = s.fog_height_m >= 10.f ? std::min(s.fog_height_m, 5000.f) : 10.f;
+    s.lightning = std::min(s.lightning, lightning_most);
+    s.lightning_gain = s.lightning_gain > 0.f ? std::min(s.lightning_gain, 3.f) : 0.f;  // NaN as 0
+    s.dust = s.dust > 0.f ? std::min(s.dust, 1.f) : 0.f;
     }
 
-  ///\brief values 0..131 of the clouds' buffer: the start-only fields from `start`, the live ones from `s` (the game
+  ///\brief whether an override is on (W3, the W2 finding 1): rain or forced snow (precipitation 2, 3), the ground fog,
+  /// the lightning, the dust; these are drawn whenever the clouds are drawn for the planet, also with clouds_by_kind 0
+  [[nodiscard]]
+  inline auto clouds_overrides_on(settings_t const & s) noexcept -> bool
+    {
+    return s.precipitation >= 2u or s.fog > 0.f or s.lightning != 0u or s.dust > 0.f;
+    }
+
+  ///\brief W3: the lightning's values 136..155 (clouds3d.hlsl flash_at, flash_power) and 134 (flash_storms_only): the
+  /// flashes live at the frame's time on the planet `p`, its storms `storms` (none without the kind's clouds); nothing
+  /// with `lightning` 0
+  inline auto clouds_lightning_values(settings_t const & s, clouds_planet_t const & p, cyclone_set_t const & storms,
+                                      clouds_frame_t const & f, std::array<float, clouds_value_count> & v) noexcept -> void
+    {
+    std::uint32_t const mode{std::min(s.lightning, lightning_most)};
+    if(mode == 0u)
+      return;
+    float const gain{s.lightning_gain > 0.f ? std::min(s.lightning_gain, 3.f) : 0.f};
+    lightning_live_t const live{lightning_of(mode, gain, static_cast<std::uint64_t>(std::llround(p.radius)), p.radius, storms, f.flicker_s)};
+    for(std::uint32_t i{}; i != live.count; ++i)
+      {
+      lightning_flash_t const & l{live.at[i]};
+      std::copy(l.dir.begin(), l.dir.end(), v.begin() + 136 + i * 4u);
+      v[139u + i * 4u] = l.size;
+      v[152u + i] = live.power[i];
+      }
+    v[134] = mode == static_cast<std::uint32_t>(lightning_e::storms) ? 1.f : 0.f;
+    }
+
+  ///\brief the values of the clouds' buffer: the start-only fields from `start`, the live ones from `s` (the game
   /// gives the two from their own places; a test may give the same settings twice)
   inline auto clouds_values(settings_t const & start, settings_t const & s, clouds_planet_t const & p,
                             clouds_frame_t const & f, std::array<float, clouds_value_count> & v) -> clouds_report_t
@@ -153,9 +187,24 @@ namespace edworld
     v[129] = s.fog > 0.f ? std::min(s.fog, 1.f) : 0.f;  // NaN as 0
     v[130] = s.fog_height_m >= 10.f ? std::min(s.fog_height_m, 5000.f) : 10.f;
     v[131] = f.fog_eye_m;
+    // W3: the dust (0 = none: the shader draws none of it) and its colour
+    v[156] = s.dust > 0.f ? std::min(s.dust, 1.f) : 0.f;  // NaN as 0
+    if(v[156] > 0.f)
+      for(std::size_t k{}; k != 3u; ++k)
+        v[157u + k] = static_cast<float>((s.dust_tint >> (16u - 8u * k)) & 0xffu) / 255.f;
     bool const by_kind{s.clouds_by_kind and p.kind != atmosphere_kind_e::unknown};
     if(not by_kind)
+      {
+      // W3 (W2 finding 1): without the kind's clouds the overrides are drawn over the planet the clouds are for, read
+      // as the kind's is (its radius, how far it has come in); nothing while every override is off, as before
+      if(clouds_overrides_on(s))
+        {
+        v[132] = p.radius;
+        v[133] = p.kind_weight;
+        clouds_lightning_values(s, p, cyclone_set_t{}, f, v);
+        }
       return report;
+      }
 
     // 33..42: the planet whose kind is known and its clouds
     atmosphere_clouds_t const c{atmosphere_clouds_tinted(atmosphere_clouds(p.kind, s.clouds_physics_intensity), s.clouds_tint)};
@@ -245,6 +294,11 @@ namespace edworld
       v[36] = v[35] + (v[36] - v[35]) * 2.f;
       v[85] = 2.f;
       }
+    // W3: the lightning, in the storms drawn (grown in as they are) and about the eye
+    cyclone_set_t drawn{report.storms};
+    for(std::uint32_t i{}; i != drawn.count; ++i)
+      drawn.at[i].size = v[47u + i * 4u];
+    clouds_lightning_values(s, p, drawn, f, v);
     return report;
     }
   }  // namespace edworld

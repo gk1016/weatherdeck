@@ -59,8 +59,22 @@ radius stands in. Standing on terrain below the mean radius then puts the eye in
 level ray keeps that density out to the scene depth. Also the fog is unlit at night (it only darkens). Found
 2026-12-03 in the W2 wave by reading; to judge in game.
 
-**W2-3 (LOW)** The menu's `fog_height_m` row steps 1 m (Shift: 100 m) over 10..5000: weather_row_t's steps are 1/`per`
-with a whole `per`, so no 10 m step without a new row field. Found 2026-12-03 in the W2 wave.
+**W3-1 (OBS)** The lightning's light is worked out once per ray (`lightning_along`, in `ps_main`): from where the ray
+comes nearest each flash in the layer, times the cover the clouds' march found on that ray, not step by step by the
+density along it. Any code after the march inside `clouds_along` moved one channel of one pixel of `water_limb.png` by 1
+(fxc rescheduling), breaking the plan's byte-identical-off; outside it the 42 earlier pictures stay byte for byte. The
+cost: a flash lights a ray's whole cover by its nearest point, so a thin cloud near a flash glows as a thick one would
+by its alpha only. Found 2026-12-03 in the W3 wave; the look is for the game.
+
+**W3-2 (OBS)** A flash about the eye (lightning 2, 3; 1 in storms) is placed by the shader from the ground under the eye
+each frame (`flash_at` east/north radians), so during its 0.1..0.5 s it moves with the eye: nothing on foot, a few
+hundred metres at orbital speed. The CPU does not know the eye's place in the planet's frame (Status.json's latitude
+and longitude are not tied to the shader's frame). Storm flashes are fixed in the planet's frame. Found 2026-12-03 in
+the W3 wave by design.
+
+**W3-3 (OBS)** The flash's brightness (`flash_light` 400 in the game's units, about the star's level, times
+`frame_rows[90].y`) and the dust's look were tuned on render_test pictures only, which have a fixed exposure; the game
+adapts its exposure at night. To judge in game: `lightning_gain` moves it. Found 2026-12-03 in the W3 wave.
 
 ### CLOSED
 
@@ -71,3 +85,9 @@ Fix: an option or variable in test.sh to skip run_variant, or W0-1's redirect.
   CLOSED 2026-12-03 by W1.1 criterion 9 (commit `4963d93`): `EDWORLD_SKIP_TEST_APP=1` in tools/test.sh, `tools/*.sh`
   LF by `.gitattributes`. Evidence: the W1.1 suite run (`--- test_app: not run (EDWORLD_SKIP_TEST_APP=1)`,
   `=== overall: PASSED`, Saved Games untouched); no screenshot, nothing on screen.
+
+**W2-3 (LOW)** The menu's `fog_height_m` row steps 1 m (Shift: 100 m) over 10..5000: weather_row_t's steps are 1/`per`
+with a whole `per`, so no 10 m step without a new row field. Found 2026-12-03 in the W2 wave.
+  CLOSED 2026-12-03 by W3 criterion 7: weather_row_t has a `unit` (steps of unit/per); `fog_height_m` steps 10 m, Shift
+  100 m, shown in whole metres. Evidence: weather_test `ok  : steps: fog_height_m steps 10 m, Shift 100 m, shown in whole
+  metres (W3, ISSUES W2-3)`; the menu picture test/data/render/weather_menu.png (Fog height 300). No game screenshot.

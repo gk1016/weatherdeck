@@ -22,6 +22,7 @@ namespace edworld
   struct menu_line_t
     {
     std::string_view label;
+    std::string_view key;  ///< the setting's key in the ini, drawn small beside the label (W3); none on the preset's line
     std::array<char, 48> value{};
     std::string_view range;
     bool changed{};  ///< not the value it had when the menu opened
@@ -48,7 +49,8 @@ namespace edworld
     return v.lines[i].range;
     }
 
-  inline constexpr std::string_view menu_preset_range{"Physical, Clear, Overcast, Storm, Fog"};
+  ///\brief the preset line's range: W3's seven presets named in full widened the menu past a 640-wide picture
+  inline constexpr std::string_view menu_preset_range{"Left/Right: 7 presets"};
   inline constexpr std::string_view menu_hint_rows{"Up/Down: row   Left/Right: change (Shift: more)"};
   inline constexpr std::string_view menu_hint_keys{"Enter: preset, switch   Backspace: as at opening"};
 
@@ -76,13 +78,16 @@ namespace edworld
     for(std::size_t i{}; i != weather_row_count; ++i)
       {
       menu_line_t & line{v.lines[i + 1u]};
-      line.label = weather_rows[i].key;
+      line.label = weather_rows[i].label;
+      line.key = weather_rows[i].key;
       std::span<std::string_view const> const names{weather_row_names(static_cast<weather_row_e>(i))};
       if(weather_rows[i].toggle)
         std::format_to_n(line.value.data(), line.value.size() - 1u, "{}", now[i] > 0.5f ? "on" : "off");
       else if(not names.empty())  // a whole value by its name (precipitation), held to the names there are
         std::format_to_n(line.value.data(), line.value.size() - 1u, "{}",
                          names[static_cast<std::size_t>(now[i] > 0.f ? std::min(std::round(now[i]), static_cast<float>(names.size() - 1u)) : 0.f)]);
+      else if(weather_rows[i].per == 1u)  // whole steps (fog_height_m, W3): no decimals
+        std::format_to_n(line.value.data(), line.value.size() - 1u, "{:.0f}", static_cast<double>(now[i]));
       else
         std::format_to_n(line.value.data(), line.value.size() - 1u, "{:.2f}", static_cast<double>(now[i]));
       line.range = ranges[i];
@@ -91,8 +96,40 @@ namespace edworld
     return v;
     }
 
-  ///\brief the menu drawn into `dl` with `font` at `size` pixels, its box's top left corner at (x, y)
-  inline auto draw_menu_view(ImDrawList * dl, ImFont * font, float size, float x, float y, menu_view_t const & v) -> void
+  ///\brief (W3, W2 finding 2) the lines the menu shows when only `slots` fit: all of them when they fit; else a slot at
+  /// the top and one at the bottom for the markers of the lines hidden above and below, the rest the lines about the
+  /// selected one (as near its middle as the ends allow), so it is always in view. At least three slots
+  struct menu_window_t
+    {
+    std::size_t first{};  ///< the first line shown
+    std::size_t shown{};  ///< how many
+    std::size_t above{};  ///< lines hidden above them
+    std::size_t below{};  ///< and below
+    bool scrolls{};       ///< the marker slots taken
+    };
+
+  [[nodiscard]]
+  constexpr auto menu_window(std::size_t count, std::size_t selected, std::size_t slots) noexcept -> menu_window_t
+    {
+    slots = std::max<std::size_t>(slots, 3u);
+    if(slots >= count)
+      return {0u, count, 0u, 0u, false};
+    std::size_t const shown{slots - 2u};
+    std::size_t const at{std::min(selected, count - 1u)};
+    std::size_t const first{std::min(at > shown / 2u ? at - shown / 2u : 0u, count - shown)};
+    return {first, shown, first, count - first - shown, true};
+    }
+
+  static_assert(menu_window(22u, 0u, 30u).shown == 22u and not menu_window(22u, 0u, 30u).scrolls);
+  static_assert(menu_window(22u, 0u, 10u).first == 0u and menu_window(22u, 0u, 10u).shown == 8u and menu_window(22u, 0u, 10u).below == 14u);
+  static_assert(menu_window(22u, 21u, 10u).first == 14u and menu_window(22u, 21u, 10u).below == 0u and menu_window(22u, 21u, 10u).above == 14u);
+  static_assert(menu_window(22u, 11u, 10u).first == 7u and menu_window(22u, 11u, 1u).shown == 1u);
+
+  ///\brief the menu drawn into `dl` with `font` at `size` pixels, its box's top left corner at (x, y); at most as many
+  /// lines as fit above `bottom` with the keys' help under them (W3: the rest scrolled, the selected line in view, a
+  /// marker for the lines hidden above and below)
+  inline auto draw_menu_view(ImDrawList * dl, ImFont * font, float size, float x, float y, menu_view_t const & v, float bottom = FLT_MAX)
+    -> void
     {
     auto const colour{[](std::uint32_t rgb, std::uint32_t alpha = 0xffu) -> ImU32
                         { return IM_COL32((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu, alpha); }};
@@ -100,6 +137,9 @@ namespace edworld
                        { return font->CalcTextSizeA(size, FLT_MAX, 0.f, s.data(), s.data() + s.size()).x; }};
     auto const text{[&](float tx, float ty, std::uint32_t rgb, std::string_view s)
                       { dl->AddText(font, size, ImVec2{tx, ty}, colour(rgb), s.data(), s.data() + s.size()); }};
+    float const key_size{std::round(size * 0.8f)};  // the keys beside the labels
+    auto const small_width{[&](std::string_view s) -> float
+                             { return font->CalcTextSizeA(key_size, FLT_MAX, 0.f, s.data(), s.data() + s.size()).x; }};
     float const pad{std::round(size * 0.8f)};
     float const line{std::round(size * 1.4f)};
     float const gap{std::round(size * 1.5f)};
@@ -107,16 +147,20 @@ namespace edworld
     for(std::size_t i{}; i != menu_line_count; ++i)
       {
       menu_line_t const & l{v.lines[i]};
-      label_w = std::max(label_w, width(l.label));
+      label_w = std::max(label_w, width(l.label) + (l.key.empty() ? 0.f : std::round(size * 0.6f) + small_width(l.key)));
       value_w = std::max(value_w, width(std::string_view{l.value.data()}));
       range_w = std::max(range_w, width(menu_line_range(v, i)));
       }
-    value_w = std::max(value_w, width("< Overcast >"));
+    value_w = std::max(value_w, width("< Thunderstorm >"));
     std::string_view const title{v.title.data()};
     float const inner{std::max({label_w + gap + value_w + gap + range_w, width(title), width(menu_hint_rows), width(menu_hint_keys)})};
     float const w{std::ceil(inner + 2.f * pad)};
     float const rows_top{y + pad + line * 1.5f};
-    float const hints_top{rows_top + line * static_cast<float>(menu_line_count) + line * 0.5f};
+    // the slots between the title and the keys' help that fit above `bottom`
+    float const room{(bottom - rows_top - (line * 0.5f + line * 2.f + pad - line * 0.3f)) / line};
+    menu_window_t const window{menu_window(menu_line_count, v.selected, room > 0.f ? static_cast<std::size_t>(std::min(room, 1e6f)) : 0u)};
+    std::size_t const slots{window.shown + (window.scrolls ? 2u : 0u)};
+    float const hints_top{rows_top + line * static_cast<float>(slots) + line * 0.5f};
     float const h{std::ceil(hints_top + line * 2.f + pad - line * 0.3f - y)};
     float const round{std::round(size * 0.3f)};
     dl->AddRectFilled(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x080c12u, 200u), round);
@@ -125,14 +169,33 @@ namespace edworld
     dl->AddLine(ImVec2{x + pad, y + pad + line * 1.1f}, ImVec2{x + w - pad, y + pad + line * 1.1f}, colour(0x6e8296u, 140u), 1.f);
     float const value_x{x + pad + label_w + gap};
     float const range_x{value_x + value_w + gap};
-    for(std::size_t i{}; i != menu_line_count; ++i)
+    float const lines_top{rows_top + (window.scrolls ? line : 0.f)};
+    if(window.scrolls)
+      {
+      std::array<char, 32> more{};
+      if(window.above != 0u)
+        {
+        std::format_to_n(more.data(), more.size() - 1u, "^ {} more", window.above);
+        text(x + pad, rows_top, 0x8a9098u, std::string_view{more.data()});
+        }
+      if(window.below != 0u)
+        {
+        more = {};
+        std::format_to_n(more.data(), more.size() - 1u, "v {} more", window.below);
+        text(x + pad, lines_top + line * static_cast<float>(window.shown), 0x8a9098u, std::string_view{more.data()});
+        }
+      }
+    for(std::size_t i{window.first}; i != window.first + window.shown; ++i)
       {
       menu_line_t const & l{v.lines[i]};
-      float const ly{rows_top + line * static_cast<float>(i)};
+      float const ly{lines_top + line * static_cast<float>(i - window.first)};
       if(i == v.selected)
         dl->AddRectFilled(ImVec2{x + pad * 0.5f, ly - line * 0.15f}, ImVec2{x + w - pad * 0.5f, ly + line * 0.85f},
                           colour(0x3c6496u, 200u), round);
       text(x + pad, ly, i == 0u ? 0xe8eef4u : 0xc8ccd0u, l.label);
+      if(not l.key.empty())  // the ini's key, small and dim, on the label's baseline
+        dl->AddText(font, key_size, ImVec2{x + pad + width(l.label) + std::round(size * 0.6f), ly + (size - key_size) * 0.8f}, colour(0x8a9098u),
+                    l.key.data(), l.key.data() + l.key.size());
       text(value_x, ly, l.changed ? 0xffd27fu : 0xffffffu, std::string_view{l.value.data()});
       text(range_x, ly, i == v.selected ? 0xb4bcc4u : 0x8a9098u, menu_line_range(v, i));
       }

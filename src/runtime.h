@@ -392,6 +392,16 @@ namespace edworld
     float fog{0.f};
     ///\brief how high it reaches: e times thinner each this many metres up
     float fog_height_m{300.f};
+    ///\brief (W3, an override, not physics) lightning in the clouds (src/lightning.h): 0 = none, 1 = in storms only, 2 =
+    /// anywhere under thick cloud, 3 = frequent
+    std::uint32_t lightning{0};
+    ///\brief how bright the flashes are: 1 = as made
+    float lightning_gain{1.f};
+    ///\brief (W3, an override, not physics) a low dense dust layer driven by the wind, drawn as the ground fog is, three times
+    /// its height: 0 = none, 1 = 500 m to see at the ground
+    float dust{0.f};
+    ///\brief the dust's colour, RRGGBB, lit by the star
+    std::uint32_t dust_tint{0xA8957Au};
     ///\brief how often, at most, they are read (milliseconds)
     std::uint32_t galmap_interval_ms{500};
     ///\brief the pad's text read (2026-10-24, src/pad_text_read.h): 1 = the tower's notice in that box gives the pad and

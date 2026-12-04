@@ -33,53 +33,66 @@ namespace edworld
     precipitation_gain,
     fog,
     fog_height,
+    lightning,
+    lightning_gain,
+    dust,
     count
     };
 
   inline constexpr std::size_t weather_row_count{static_cast<std::size_t>(weather_row_e::count)};
 
-  ///\brief a row: its setting's key, a switch (0/1) or a number from `low` to `high` in steps of 1/`per` (Shift:
-  /// `coarse` steps at once)
+  ///\brief a row: its setting's key, the label the menu shows (W3; the key small beside it), a switch (0/1) or a number
+  /// from `low` to `high` in steps of `unit`/`per` (Shift: `coarse` steps at once)
   struct weather_row_t
     {
     std::string_view key;
+    std::string_view label;
     bool toggle;
     float low;
     float high;
     std::uint32_t per;
     std::uint32_t coarse;
+    std::uint32_t unit{1u};
     };
 
   inline constexpr std::array<weather_row_t, weather_row_count> weather_rows{{
-    {"clouds_physics_intensity", false, 0.f, 4.f, 10u, 5u},
-    {"clouds_weather", false, 0.f, 2.f, 10u, 5u},
-    {"clouds_cyclones", true, 0.f, 1.f, 1u, 1u},
-    {"clouds_haze", false, 0.f, 0.5f, 100u, 5u},
-    {"clouds_tint", false, 0.f, 3.f, 10u, 5u},
-    {"clouds_size_var", false, 0.f, 0.9f, 20u, 4u},
-    {"clouds_by_kind", true, 0.f, 1.f, 1u, 1u},
-    {"clouds_lumps_by_layer", true, 0.f, 1.f, 1u, 1u},
-    {"aurora", true, 0.f, 1.f, 1u, 1u},
-    {"aurora_gain", false, 0.f, 3.f, 10u, 5u},
-    {"aurora_dance", false, 0.f, 2.f, 10u, 5u},
-    {"aurora_flicker", true, 0.f, 1.f, 1u, 1u},
-    {"snow", true, 0.f, 1.f, 1u, 1u},
-    {"snow_gain", false, 0.f, 4.f, 10u, 5u},
-    {"precipitation", false, 0.f, 3.f, 1u, 1u},
-    {"precipitation_gain", false, 0.f, 3.f, 10u, 5u},
-    {"fog", false, 0.f, 1.f, 20u, 4u},
-    {"fog_height_m", false, 10.f, 5000.f, 1u, 100u},
+    {"clouds_physics_intensity", "Clouds", false, 0.f, 4.f, 10u, 5u},
+    {"clouds_weather", "Weather", false, 0.f, 2.f, 10u, 5u},
+    {"clouds_cyclones", "Storms", true, 0.f, 1.f, 1u, 1u},
+    {"clouds_haze", "Haze", false, 0.f, 0.5f, 100u, 5u},
+    {"clouds_tint", "Tint", false, 0.f, 3.f, 10u, 5u},
+    {"clouds_size_var", "Lump sizes", false, 0.f, 0.9f, 20u, 4u},
+    {"clouds_by_kind", "By atmosphere", true, 0.f, 1.f, 1u, 1u},
+    {"clouds_lumps_by_layer", "Lumps by layer", true, 0.f, 1.f, 1u, 1u},
+    {"aurora", "Aurora", true, 0.f, 1.f, 1u, 1u},
+    {"aurora_gain", "Aurora strength", false, 0.f, 3.f, 10u, 5u},
+    {"aurora_dance", "Aurora motion", false, 0.f, 2.f, 10u, 5u},
+    {"aurora_flicker", "Aurora flicker", true, 0.f, 1.f, 1u, 1u},
+    {"snow", "Snow", true, 0.f, 1.f, 1u, 1u},
+    {"snow_gain", "Snow amount", false, 0.f, 4.f, 10u, 5u},
+    {"precipitation", "Precipitation", false, 0.f, 3.f, 1u, 1u},
+    {"precipitation_gain", "Precip. amount", false, 0.f, 3.f, 10u, 5u},
+    {"fog", "Fog", false, 0.f, 1.f, 20u, 4u},
+    // W3 (ISSUES W2-3): 10 m a step, Shift 100 m
+    {"fog_height_m", "Fog height", false, 10.f, 5000.f, 1u, 10u, 10u},
+    {"lightning", "Lightning", false, 0.f, 3.f, 1u, 1u},
+    {"lightning_gain", "Lightning strength", false, 0.f, 3.f, 10u, 5u},
+    {"dust", "Dust", false, 0.f, 1.f, 20u, 4u},
   }};
 
   ///\brief the names a row's whole values show instead of the number (0, 1, 2, ...), none for most rows: precipitation's
   /// Physical, None, Snow, Rain (src/precipitation.h)
   inline constexpr std::array<std::string_view, 4> weather_precipitation_names{"Physical", "None", "Snow", "Rain"};
+  ///\brief (W3) lightning's: None, Storms, Thick cloud, Frequent (src/lightning.h)
+  inline constexpr std::array<std::string_view, 4> weather_lightning_names{"None", "Storms", "Thick cloud", "Frequent"};
 
   [[nodiscard]]
   constexpr auto weather_row_names(weather_row_e row) noexcept -> std::span<std::string_view const>
     {
     if(row == weather_row_e::precipitation)
       return weather_precipitation_names;
+    if(row == weather_row_e::lightning)
+      return weather_lightning_names;
     return {};
     }
 
@@ -100,7 +113,7 @@ namespace edworld
 
   ///\brief the table's defaults (runtime.h settings_t), the rows' order
   inline constexpr weather_values_t weather_physical{1.f, 1.f, 1.f, 0.05f, 1.f, 0.25f, 1.f, 1.f, 1.f, 1.f, 1.f,
-                                                     1.f, 1.f, 1.f, 0.f, 1.f, 0.f, 300.f};
+                                                     1.f, 1.f, 1.f, 0.f, 1.f, 0.f, 300.f, 0.f, 1.f, 0.f};
 
   namespace detail
     {
@@ -123,7 +136,7 @@ namespace edworld
     }  // namespace detail
 
   ///\brief the presets, Physical first; the rows a preset does not name keep the table's defaults
-  inline constexpr std::array<weather_preset_t, 5> weather_presets{{
+  inline constexpr std::array<weather_preset_t, 7> weather_presets{{
     {"Physical", weather_physical},
     {"Clear", detail::weather_with({{weather_row_e::physics_intensity, 0.f}})},
     {"Overcast",
@@ -134,9 +147,19 @@ namespace edworld
                            {weather_row_e::cyclones, 1.f},
                            {weather_row_e::haze, 0.15f},
                            {weather_row_e::precipitation, 3.f},
-                           {weather_row_e::fog, 0.3f}})},
+                           {weather_row_e::fog, 0.3f},
+                           {weather_row_e::lightning, 1.f}})},
     // W2: a still, foggy day: the fog thick and low, the clouds as the physics gives them
     {"Fog", detail::weather_with({{weather_row_e::fog, 0.7f}, {weather_row_e::fog_height, 150.f}})},
+    // W3: rain under a dense deck with storms, lightning everywhere under it, often
+    {"Thunderstorm",
+     detail::weather_with({{weather_row_e::physics_intensity, 2.f},
+                           {weather_row_e::cyclones, 1.f},
+                           {weather_row_e::precipitation, 3.f},
+                           {weather_row_e::fog, 0.3f},
+                           {weather_row_e::lightning, 3.f}})},
+    // W3: a dry, thin sky and the dust driven low over the ground
+    {"Dust storm", detail::weather_with({{weather_row_e::physics_intensity, 0.5f}, {weather_row_e::dust, 0.8f}})},
   }};
 
   ///\brief the name the menu shows when the values are no preset's
@@ -181,8 +204,10 @@ namespace edworld
       return r.low;
     if((direction > 0 and value >= r.high) or (direction < 0 and value <= r.low))
       return value;
+    // steps of unit/per: a value's step count is value x per / unit, a step count's value s x unit / per
     float const per{static_cast<float>(r.per)};
-    float const at{value * per};
+    float const unit{static_cast<float>(r.unit)};
+    float const at{value * per / unit};
     // far outside the bounds (every row's bounds are at most a few hundred steps): the bound it is asked towards
     if(detail::weather_abs(at) >= 1e6f)
       return direction > 0 ? r.low : r.high;
@@ -190,26 +215,34 @@ namespace edworld
     auto const whole{static_cast<std::int64_t>(at + (at >= 0.f ? 0.5f : -0.5f))};
     std::int64_t const off{static_cast<std::int64_t>(direction) * static_cast<std::int64_t>(coarse ? r.coarse : 1u)};
     std::int64_t steps{whole + off};
-    if(direction > 0 and static_cast<float>(whole) > at + 0.01f)
+    // on the step within a hundredth of a 1/per (a whole row's 0.01 m: the same in value with any unit)
+    float const on_step{0.01f / unit};
+    if(direction > 0 and static_cast<float>(whole) > at + on_step)
       steps = whole + off - 1;
-    else if(direction < 0 and static_cast<float>(whole) < at - 0.01f)
+    else if(direction < 0 and static_cast<float>(whole) < at - on_step)
       steps = whole + off + 1;
     // held to the bound it passes in the direction; one outside the bounds moved towards them is not pulled to the other
-    float const low_steps{r.low * per}, high_steps{r.high * per};
+    float const low_steps{r.low * per / unit}, high_steps{r.high * per / unit};
     float s{static_cast<float>(steps)};
     if(direction > 0 and s > high_steps)
       s = high_steps;
     else if(direction < 0 and s < low_steps)
       s = low_steps;
-    return s / per;
+    return s * unit / per;
     }
 
   static_assert(weather_preset_of(weather_physical) == 0u);
   static_assert(weather_preset_name(weather_presets[3].values) == "Storm");
   static_assert(weather_preset_name(weather_presets[4].values) == "Fog");
+  static_assert(weather_preset_name(weather_presets[5].values) == "Thunderstorm");
+  static_assert(weather_preset_name(weather_presets[6].values) == "Dust storm");
+  static_assert(weather_step(weather_row_e::lightning, 3.f, 1, false) == 3.f);
   static_assert(weather_step(weather_row_e::precipitation, 0.f, 1, false) == 1.f);
   static_assert(weather_step(weather_row_e::precipitation, 3.f, 1, true) == 3.f);
   static_assert(weather_step(weather_row_e::fog_height, 300.f, 1, true) == 400.f);
+  static_assert(weather_step(weather_row_e::fog_height, 300.f, 1, false) == 310.f);
+  static_assert(weather_step(weather_row_e::fog_height, 305.f, -1, false) == 300.f);
+  static_assert(weather_step(weather_row_e::fog_height, 5000.f, -1, true) == 4900.f);
   static_assert(weather_step(weather_row_e::fog_height, 10.f, -1, false) == 10.f);
   static_assert(weather_step(weather_row_e::physics_intensity, 1.f, 1, false) == 11.f / 10.f);
   static_assert(weather_step(weather_row_e::physics_intensity, 1.f, -1, true) == 5.f / 10.f);
