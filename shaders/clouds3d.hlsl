@@ -132,6 +132,10 @@ cbuffer clouds : register(b4)
   // W3 dust (an override, not physics): how thick (0 = none, 1 = 500 m to see at the ground) and its colour 0..1
   float dust_amount;
   float3 dust_tint;
+  // W4 lightning's bolts (src/lightning.h): each live flash's bolt now (its first strike only; 0 = none) and the number
+  // 0..1 its shape is drawn from
+  float4 bolt_power;
+  float4 bolt_seed;
   };
 
 Texture2D<float> scene_depth : register(t0);
@@ -1122,6 +1126,215 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
   return float4(colour, haze);
   }
 
+// W4 rain you can see from a cockpit (an override, not physics): rain drawn apart from the snow (snow_along draws
+// crystals only from here on, as before, byte for byte), from the same cells, gating, light and haze, but its streaks
+// reach rain_reach (the snow's snow_reach), are never narrower on the screen than rain_least_px of the target they are
+// drawn in (1 at full size, a half size pixel at half size) and as bright at any width (a drop's streak is seen by its
+// light, not by the part of the pixel it covers), fading with distance; the haze of the way is rain_haze_most at the
+// most (the snow's 0.5 read as fog, W4 criterion 4)
+static const float rain_reach = 150.f;
+static const float rain_least_px = 1.3f;  // the speck's size: a full width at half height of 1.5 pixels
+static const float rain_haze_most = 0.2f;
+static const float rain_long = 8.f;
+
+float4 rain_along(ps_in input, float3 ray, float3 centre)
+  {
+  float parts = fmod(snow_parts, 4.f);
+  bool on_foot = snow_parts >= 3.5f;
+  if(snow_under <= 0.f && snow_clear <= 0.f || parts < 0.5f)
+    return 0.f;
+  bool with_drops = fmod(parts, 2.f) > 0.5f;
+  bool with_haze = parts > 1.5f;
+  float planet = frame_rows[126].x;
+  float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  float present = override_weight(planet, kind);
+  if(present <= 0.f || (!on_foot && length(centre) - planet > 5000.f))
+    return 0.f;
+  float inverse_square = 1.f / dot(object_rows[9].xyz, object_rows[9].xyz);
+  float3 eye_model = -(object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
+  float3 up = normalize(eye_model);
+  float3 east = cross(float3(0.f, 1.f, 0.f), up);
+  east = dot(east, east) > 1e-6f ? normalize(east) : float3(1.f, 0.f, 0.f);
+  float3 north = cross(up, east);
+  float3 sun = -frame_rows[291].xyz;
+  float3 sun_model = normalize(object_rows[9].xyz * sun.x + object_rows[10].xyz * sun.y + object_rows[11].xyz * sun.z);
+  // how much cloud over the eye, as snow_along (the storm deck's cover when the deck is on: its values are the layer's)
+  float cover = lerp(cloud_cover, cloud_kind_cover, kind);
+  if(cloud_weather > 0.f)
+    {
+    float3 seed = frac(planet / float3(977.f, 1543.f, 2111.f)) * 50.f;
+    float wind_angle = (seed.x > 25.f ? 1.f : -1.f) * cloud_wind_seconds / planet;
+    float storm_eye = 1.f, storm_wall = 0.f, storm_inner = 0.f, storm_wallness = 0.f;
+    float3 storm_inward = 0.f;
+    float3 over = storms(up, kind, 0.5f, storm_eye, storm_wall, storm_inner, storm_wallness, storm_inward, all_storms);
+    over = blown(over, wind_angle * (cloud_wind_low + cloud_wind_high) * 0.5f);
+    cover = saturate(cover + cloud_weather * weather_at(up, over, seed, sun_model) * kind / 0.3f);
+    }
+  float many = snow_under * smoothstep(0.35f, 0.75f, cover) + snow_clear;
+  if(many <= 0.f)
+    return 0.f;
+  float day = saturate(dot(up, sun_model) * 4.f + 0.3f);
+  if(day <= 0.f)
+    return 0.f;
+  float3 tint = lerp(float3(1.f, 1.f, 1.f), float3(cloud_tint_r, cloud_tint_g, cloud_tint_b), kind);
+  float3 light = frame_rows[293].xyz * tint * day * present * frame_rows[90].y;
+
+  float3 ray_model = normalize((object_rows[9].xyz * ray.x + object_rows[10].xyz * ray.y + object_rows[11].xyz * ray.z) * inverse_square);
+  float toward = saturate(dot(ray_model, sun_model));
+  float4 clip_ray = frame_rows[270] * ray.x + frame_rows[271] * ray.y + frame_rows[272] * ray.z;
+  float scene = scene_depth.Load(int3(input.pos.xy * cloud_pixel, 0));
+  float way = snow_sky_m;
+  float4 far_clip = clip_ray * snow_sky_m + frame_rows[273];
+  if(far_clip.z < scene * far_clip.w)
+    {
+    float lo = 0.f, hi = snow_sky_m;
+    [unroll]
+    for(int k = 0; k != 6; ++k)
+      {
+      float mid = 0.5f * (lo + hi);
+      float4 c = clip_ray * mid + frame_rows[273];
+      if(c.z < scene * c.w)
+        hi = mid;
+      else
+        lo = mid;
+      }
+    way = lo;
+    }
+  float thick = 3.f / snow_see_m * many / 0.15f;
+  float haze = with_haze ? rain_haze_most * (1.f - exp(-thick * way)) : 0.f;
+
+  float3 dir = float3(dot(ray_model, east), dot(ray_model, north), dot(ray_model, up));
+  float3 shift = float3(snow_east, snow_north, snow_up);
+  float3 moving = -float3(snow_drift_east + snow_v_east, snow_drift_north + snow_v_north, snow_fall + snow_v_up);
+  float streak = min(length(moving) * rain_shutter_s, snow_cell);
+  moving = normalize(moving + float3(0.f, 0.f, -1e-4f));
+  float x_scale = length(float3(frame_rows[270].x, frame_rows[271].x, frame_rows[272].x));
+  float pixel_angle = 2.f * cloud_pixel / max(cloud_view_width * x_scale, 1.f);
+
+  // the same distances for every pixel (no start of its own, as the snow's): a streak runs over many pixels, each of
+  // which must look into the same cell to draw it whole
+  float glow = 0.f;
+  [loop]
+  for(int i = 0; i != (with_drops ? snow_samples : 0); ++i)
+    {
+    float t = snow_near * pow(rain_reach / snow_near, (i + 0.5f) / snow_samples);
+    if(t > way)
+      break;
+    float3 at = shift + dir * t;
+    float3 cell = floor(at / snow_cell);
+    cell -= 1280.f * floor(cell / 1280.f);
+    if(hash(cell + 17.f) > many)
+      continue;
+    float3 drop = (floor(at / snow_cell) + 0.15f + 0.7f * float3(hash(cell), hash(cell + 3.f), hash(cell + 7.f))) * snow_cell;
+    float along = dot(drop - shift, dir);
+    if(along < snow_near || along > way)
+      continue;
+    float own = rain_drop_m * (0.5f + hash(cell + 11.f));
+    float size = max(own, pixel_angle * along * rain_least_px);
+    float3 off = shift + dir * along - drop;
+    float on_way = dot(off, moving);
+    float3 across = off - moving * on_way;
+    // a streak at least rain_long times as long as it is wide, as the eye sees a falling drop (a cell at the most)
+    float long_way = min(max(streak, rain_long * size), snow_cell);
+    float speck = exp(-2.f * dot(across, across) / (size * size)) * saturate(1.f - abs(on_way) / (long_way * 0.5f + size));
+    // as bright at any width, the far ones fainter
+    glow += speck * (0.3f + 0.7f * hash(cell + 13.f)) * (0.2f + 0.3f * toward) * rain_glass * (1.f - 0.6f * along / rain_reach);
+    }
+  float3 colour = light * (snow_albedo * glow * 12.f + haze * (0.1f + 0.13f * toward));
+  return float4(colour, haze);
+  }
+
+// W4 rain shafts (an override, not physics): under the deck, columns of falling rain seen at a distance, a darkening,
+// streaked curtain from the layer's floor to the ground. Each cell of shaft_cell_m of the planet (blown with the low
+// wind, as the dust's patches) holds one with the chance shaft_chance, shaft_least..shaft_most of a cell across; along the
+// ray to the scene, the ground or shaft_reach_m in shaft_samples steps (more of them near), each step's density the
+// shaft's (falling off as a Gaussian across it) times streaks falling at shaft_fall_m_s. Grey, darker than what is under
+// the deck (shaft_light of the star's light, not in the clouds' tint), with rain on (precip_streak 1) wherever it is drawn, as much as the layer's
+// cover makes it rain
+static const float shaft_cell_m = 4500.f;
+static const float shaft_chance = 0.5f;
+static const float shaft_least = 0.12f;
+static const float shaft_most = 0.25f;
+static const float shaft_reach_m = 40000.f;
+static const int shaft_samples = 32;
+static const float shaft_per_m = 1.f / 600.f;  // at the middle of a shaft: e times less of what is behind every 600 m
+static const float shaft_fall_m_s = 12.f;
+static const float shaft_light = 0.012f;
+static const float shaft_eye_most_m = 12000.f;
+
+float4 shafts_along(ps_in input, float3 ray, float3 centre)
+  {
+  if(snow_under <= 0.f)
+    return 0.f;
+  float planet = frame_rows[126].x;
+  float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  float present = override_weight(planet, kind);
+  float eye_r = length(centre);
+  if(present <= 0.f || eye_r - planet > shaft_eye_most_m)
+    return 0.f;
+  float amount = smoothstep(0.35f, 0.75f, lerp(cloud_cover, cloud_kind_cover, kind));
+  float ground = fog_eye_m >= 0.f ? max(eye_r - fog_eye_m, 0.5f * planet) : planet;
+  float base = planet * (1.f + lerp(cloud_bottom, cloud_kind_bottom, kind));
+  if(amount <= 0.f || base <= ground)
+    return 0.f;
+  float way = shaft_reach_m;
+  float4 clip_ray = frame_rows[270] * ray.x + frame_rows[271] * ray.y + frame_rows[272] * ray.z;
+  float scene = scene_depth.Load(int3(input.pos.xy * cloud_pixel, 0));
+  float slope = clip_ray.z - scene * clip_ray.w;
+  float at_eye = frame_rows[273].z - scene * frame_rows[273].w;
+  if(slope < 0.f && at_eye > 0.f)
+    way = min(way, at_eye / -slope);
+  float along = dot(ray, centre);
+  float3 aside = centre - ray * along;
+  float miss = dot(aside, aside);
+  if(miss < ground * ground)
+    {
+    float into = along - sqrt(ground * ground - miss);
+    if(into > 0.f)
+      way = min(way, into);
+    }
+  float inverse_square = 1.f / dot(object_rows[9].xyz, object_rows[9].xyz);
+  float3 turned_ray = (object_rows[9].xyz * ray.x + object_rows[10].xyz * ray.y + object_rows[11].xyz * ray.z) * inverse_square;
+  float3 turned_centre = (object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
+  float3 seed = frac(planet / float3(977.f, 1543.f, 2111.f)) * 50.f;
+  float wind_angle = (seed.x > 25.f ? 1.f : -1.f) * cloud_wind_seconds / planet * cloud_wind_low;
+  float start = frac(blue_noise.Load(int3(uint2(input.pos.xy) & 63u, 0)) + cloud_noise_shift);
+  float optical = 0.f;
+  [loop]
+  for(int i = 0; i != shaft_samples; ++i)
+    {
+    float f = (i + start) / shaft_samples;
+    float t = way * f * f;
+    float dt = way * 2.f * f / shaft_samples;
+    float h = length(ray * t - centre);
+    if(h >= base || h < ground)
+      continue;
+    float3 place = blown(normalize(turned_ray * t - turned_centre), wind_angle) * (planet / shaft_cell_m) + seed;
+    float3 cell = floor(place);
+    if(hash(cell + 41.f) > shaft_chance)
+      continue;
+    float3 middle = cell + 0.3f + 0.4f * float3(hash(cell + 43.f), hash(cell + 47.f), hash(cell + 53.f));
+    float3 off = place - middle;
+    float3 up = normalize(place);
+    off -= up * dot(off, up);
+    float wide = lerp(shaft_least, shaft_most, hash(cell + 59.f));
+    float across = dot(off, off) / (wide * wide);
+    if(across > 4.f)
+      continue;
+    // streaks: fine across (a few hundred metres), long down, falling
+    float fall = (h - ground + shaft_fall_m_s * cloud_wind_seconds) / 700.f;
+    float streaks = 0.35f + 0.65f * noise(off * 60.f + up * fall + seed);
+    // thinning a little towards the ground, merging into the deck at its floor
+    float rise = saturate((h - ground) / (base - ground));
+    optical += exp(-across * 1.5f) * streaks * (0.6f + 0.4f * rise) * dt;
+    }
+  float covered = (1.f - exp(-optical * shaft_per_m * amount)) * present;
+  float3 sun = -frame_rows[291].xyz;
+  float day = saturate(dot(-centre / eye_r, sun) * 4.f + 0.3f);
+  float3 light = frame_rows[293].xyz * day * frame_rows[90].y * shaft_light;
+  return float4(light * covered, covered);
+  }
+
 // the ground fog (W2, an override, not physics): thick at the ground and e times thinner each fog_height_m up, over the
 // ground under the eye (fog_eye_m below it; not known: the planet's mean radius). Along the ray to the scene (its depth
 // at t0: the ground and the ships fade with their distance), the ground's sphere or fog_reach_m, in fog_segments pieces
@@ -1196,6 +1409,34 @@ static const float flash_reach_layers = 0.8f;
 static const float flash_reach_least_m = 2000.f;
 static const float flash_reach_most_m = 8000.f;
 static const float3 flash_light = float3(0.75f, 0.85f, 1.f) * 400.f;
+// W4: by day a flash's light is at least flash_over_day times the day-lit cloud's (flash_scale), so it shows on a lit
+// deck; the deck's lift all over from under it (lightning_lift) and the bolts (bolt_along)
+static const float flash_over_day = 4.f;
+static const float flash_lift = 0.3f;
+static const float flash_lift_reach_m = 30000.f;
+static const float bolt_segment_m = 160.f;
+static const int bolt_segments_most = 64;
+static const float bolt_jag = 0.8f;
+static const float bolt_core_m = 3.f;
+static const float bolt_bright = 6.f;
+
+// W4: how many times flash_light a flash's light is: the day-lit cloud's brightness as clouds_along gives it from where
+// the eye is (the star's light, at least cloud_min_light, times cloud_light and the gain from under, in or over the
+// layer, as far as the star stands over the eye's ground) times flash_over_day over flash_light's; at night 1 (W3's)
+float flash_scale(float3 centre)
+  {
+  float planet = frame_rows[126].x;
+  float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  float bottom = planet * (1.f + lerp(cloud_bottom, cloud_kind_bottom, kind));
+  float top = planet * (1.f + lerp(cloud_top, cloud_kind_top, kind));
+  float eye_r = length(centre);
+  float height_of_eye = (eye_r - bottom) / (top - bottom);
+  float gain = lerp(lerp(cloud_under_gain, 1.f, saturate(height_of_eye)), cloud_top_gain, saturate(height_of_eye - 1.f));
+  float3 star = frame_rows[293].xyz;
+  float strongest = max(max(max(star.r, star.g), max(star.b, 0.001f)), cloud_min_light);
+  float day = saturate(dot(-centre / eye_r, -frame_rows[291].xyz) * 4.f + 0.3f);
+  return max(1.f, flash_over_day * strongest * cloud_light * gain * day / max(max(flash_light.r, flash_light.g), flash_light.b));
+  }
 
 // W3 lightning: the flashes' own light, not the star's (as bright at night), per unit of the clouds' cover, worked out
 // once for the ray apart from the clouds' march (which it leaves as it was): each live flash's point in the planet's
@@ -1265,7 +1506,119 @@ float3 lightning_along(float3 ray, float3 centre)
     float3 off = (turned_ray * nearest - turned_centre - point_at) / (flash_reach * max(flash_at[j].w, 0.1f));
     glow += flash_power[j] * exp(-dot(off, off));
     }
-  return glow * in_storm * flash_light * frame_rows[90].y;
+  return glow * in_storm * flash_light * flash_scale(centre) * frame_rows[90].y;
+  }
+
+// W4: the deck seen from under it lifted all over for a moment by each flash near the eye (within flash_lift_reach_m of
+// the ground under it: the light of a flash far off does not reach), flash_lift of the flash's light; a flash about the
+// eye with lightning 1 (lit only in a storm) lifts nothing
+float3 lightning_lift(float3 centre)
+  {
+  float planet = frame_rows[126].x;
+  float inverse_square = 1.f / dot(object_rows[9].xyz, object_rows[9].xyz);
+  float3 turned_centre = (object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
+  float3 under = normalize(-turned_centre);
+  float3 east = cross(float3(0.f, 1.f, 0.f), under);
+  east = dot(east, east) > 1e-6f ? normalize(east) : float3(1.f, 0.f, 0.f);
+  float3 north = cross(under, east);
+  float lift = 0.f;
+  [unroll]
+  for(int j = 0; j != 4; ++j)
+    {
+    float3 f = flash_at[j].xyz;
+    bool about_eye = dot(f, f) < 0.25f;
+    float3 at = about_eye ? normalize(under + east * f.x + north * f.y) : normalize(f);
+    float apart = length(at - under) * planet / flash_lift_reach_m;
+    lift += (about_eye && flash_storms_only > 0.5f ? 0.f : flash_power[j]) * exp(-apart * apart);
+    }
+  return lift * flash_lift * flash_light * flash_scale(centre) * frame_rows[90].y;
+  }
+
+// W4: a bolt for each flash's first strike (bolt_power), from the layer's floor down to the ground under the flash's
+// place, seen side on wherever the eye is: a line jagged every bolt_segment_m (a walk of bolt_jag of a segment to either
+// side, from bolt_seed) with three branches leaving it, each fading along its length; its core bolt_core_m across and
+// never thinner than a pixel of the target it is drawn in, with a soft glow about it; bolt_bright times the flash's light.
+// Hidden behind the scene (its depth); worked out without geometry, from where the ray passes the flash's vertical
+float bolt_x(float seed, float q, float segment)
+  {
+  int k = min((int)floor(q / segment), bolt_segments_most);
+  float x = 0.f;
+  float next = 0.f;
+  [loop]
+  for(int i = 0; i <= k; ++i)
+    {
+    x = next;
+    next += (hash(float3(seed, (float)i, 3.7f)) - 0.5f) * 2.f * bolt_jag * segment;
+    }
+  return lerp(x, next, frac(q / segment));
+  }
+
+float3 bolt_along(ps_in input, float3 ray, float3 centre)
+  {
+  float planet = frame_rows[126].x;
+  float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  float bottom = planet * (1.f + lerp(cloud_bottom, cloud_kind_bottom, kind));
+  float eye_r = length(centre);
+  float ground = fog_eye_m >= 0.f ? max(eye_r - fog_eye_m, 0.5f * planet) : planet;
+  float tall = bottom - ground;
+  if(tall <= 0.f)
+    return 0.f;
+  float inverse_square = 1.f / dot(object_rows[9].xyz, object_rows[9].xyz);
+  float3 turned_centre = (object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
+  float3 under = normalize(-turned_centre);
+  float3 east = cross(float3(0.f, 1.f, 0.f), under);
+  east = dot(east, east) > 1e-6f ? normalize(east) : float3(1.f, 0.f, 0.f);
+  float3 north = cross(under, east);
+  float x_scale = length(float3(frame_rows[270].x, frame_rows[271].x, frame_rows[272].x));
+  float pixel_angle = 2.f * cloud_pixel / max(cloud_view_width * x_scale, 1.f);
+  float4 clip_ray = frame_rows[270] * ray.x + frame_rows[271] * ray.y + frame_rows[272] * ray.z;
+  float scene = scene_depth.Load(int3(input.pos.xy * cloud_pixel, 0));
+  float segment = max(bolt_segment_m, tall / bolt_segments_most);
+  float light = 0.f;
+  [loop]
+  for(int j = 0; j != 4; ++j)
+    {
+    if(bolt_power[j] <= 0.f)
+      continue;
+    float3 f = flash_at[j].xyz;
+    float3 d = dot(f, f) < 0.25f ? normalize(under + east * f.x + north * f.y) : normalize(f);
+    float3 up = normalize(float3(dot(object_rows[9].xyz, d), dot(object_rows[10].xyz, d), dot(object_rows[11].xyz, d)));
+    float3 foot = centre + up * ground;
+    // where the ray passes nearest the flash's vertical: t along the ray, s up from the ground
+    float b = dot(ray, up);
+    float dd = -dot(ray, foot);
+    float e = -dot(up, foot);
+    float denom = max(1.f - b * b, 1e-6f);
+    float t = (b * e - dd) / denom;
+    float s = (e - b * dd) / denom;
+    if(t <= 0.f || s < 0.f || s > tall)
+      continue;
+    float4 clip = clip_ray * t + frame_rows[273];
+    if(clip.z < scene * clip.w)
+      continue;
+    float3 side = normalize(cross(up, ray));
+    float lateral = dot(ray * t - (foot + up * s), side);
+    float seed = bolt_seed[j] * 1000.f;
+    float q = tall - s;  // down from the floor
+    float width = max(bolt_core_m, pixel_angle * t);
+    float glow_width = width * 3.f + 40.f;
+    float off = lateral - bolt_x(seed, q, segment);
+    float stroke = exp(-off * off / (width * width)) + 0.1f * exp(-off * off / (glow_width * glow_width));
+    [unroll]
+    for(int k = 0; k != 3; ++k)
+      {
+      float from = tall * (0.12f + 0.5f * hash(float3(seed, 100.f + k, 1.3f)));
+      float reach = tall * (0.12f + 0.25f * hash(float3(seed, 110.f + k, 2.1f)));
+      float down = q - from;
+      if(down < 0.f || down > reach)
+        continue;
+      float lean = (hash(float3(seed, 120.f + k, 5.9f)) < 0.5f ? -1.f : 1.f) * (0.4f + 0.6f * hash(float3(seed, 130.f + k, 4.3f)));
+      float branch_off = lateral - (bolt_x(seed, from, segment) + lean * down + 0.7f * bolt_x(seed + 17.f * (k + 1), down, segment * 0.5f));
+      stroke += 0.6f * (1.f - down / reach) * exp(-branch_off * branch_off / (width * width));
+      }
+    light += stroke * bolt_power[j];
+    }
+  return light * bolt_bright * flash_light * flash_scale(centre) * frame_rows[90].y;
   }
 
 // the dust (W3, an override, not physics): a low dense layer the ground fog's way (its own function, so the fog draws
@@ -1348,11 +1701,30 @@ float4 ps_main(ps_in input) : SV_TARGET
   float4 clouds = clouds_along(input, ray, centre);
   // the lightning (W3) lights the clouds the ray found, as much as it found; none live: nothing added
   if(dot(flash_power, 1.f) > 0.f)
-    clouds.rgb += lightning_along(ray, centre) * clouds.a;
+    clouds.rgb += (lightning_along(ray, centre) + lightning_lift(centre)) * clouds.a;
   float eye_under;
   float3 aurora = aurora_along(input, ray, centre, eye_under);
   // the aurora only gives light: from under the clouds it shows through their gaps, from over them it stands in front
   float4 result = clouds + float4(aurora * lerp(1.f, 1.f - clouds.a, eye_under), 0.f);
+  // the bolts (W4): before the clouds from under the layer's floor, behind them from over it
+  if(dot(bolt_power, 1.f) > 0.f)
+    {
+    float3 bolt = bolt_along(input, ray, centre);
+    float planet = frame_rows[126].x;
+    float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+    result.rgb += length(centre) < planet * (1.f + lerp(cloud_bottom, cloud_kind_bottom, kind)) ? bolt : bolt * (1.f - clouds.a);
+    }
+  // the rain's shafts (W4): before the clouds from under the layer's floor, behind them from over it
+  if(precip_streak > 0.5f)
+    {
+    float4 shafts = shafts_along(input, ray, centre);
+    float planet = frame_rows[126].x;
+    float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+    if(length(centre) < planet * (1.f + lerp(cloud_bottom, cloud_kind_bottom, kind)))
+      result = shafts + (1.f - shafts.a) * result;
+    else
+      result = result + (1.f - result.a) * shafts;
+    }
   // the ground fog (W2) before them, from the eye on; none (0) leaves them as they were
   if(fog_amount > 0.f)
     {
@@ -1365,8 +1737,12 @@ float4 ps_main(ps_in input) : SV_TARGET
     float4 dust = dust_along(input, ray, centre);
     result = dust + (1.f - dust.a) * result;
     }
-  // the snow and its haze stand before the clouds, near the eye
-  float4 snow = snow_along(input, ray, centre);
+  // the snow and its haze stand before the clouds, near the eye; the rain (W4) its own streaks
+  float4 snow;
+  if(precip_streak > 0.5f)
+    snow = rain_along(input, ray, centre);
+  else
+    snow = snow_along(input, ray, centre);
   result = snow + (1.f - snow.a) * result;
   if(all(result == 0.f))
     discard;

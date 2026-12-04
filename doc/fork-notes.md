@@ -58,6 +58,15 @@ its hash, catch its draw, read what it has bound, draw ours, put the game's stat
    of this. With every override off the values past 131 are 0 and the shader draws as before: the 42 pictures of
    before W3 byte for byte (the lightning is added in `ps_main` after the clouds' march, `lightning_along`, because any
    code after the march inside `clouds_along` moved one channel of one pixel of `water_limb.png` by 1).
+   **W4 (2026-12-04) cbuffer change**: `clouds` (b4) grew from 160 to 168 floats: 160..163 `bolt_power` (each live
+   flash's bolt now, its first strike's envelope, `src/lightning.h` `lightning_first_strike`), 164..167 `bolt_seed` (the
+   number 0..1 its shape is drawn from). render_test: `clouds_value_count (168) floats`. The storm deck (`storm`,
+   `src/storm_deck.h`) is values only: it changes 0, 1, 2, 5, 6, 9 (the clouds above) and 35..38, 9, 89 (the kind's
+   layer) in `clouds_values`, nothing with `storm` 0. Rain is drawn by its own `rain_along` (and `shafts_along`), chosen
+   in `ps_main` by `precip_streak`, so `snow_along` and the snow's pictures are as before; the bolts and the lift are in
+   `ps_main` after the march like W3's lightning. With every override off the 41 scene pictures of before W4 that have
+   no rain or lightning on are byte for byte as before; the three with rain or lightning on and the menu's two are
+   remade on purpose.
 
 Two builds of one source: `edworld` and `edworld_eht` (`EDWORLD_EHT` defined; adds the galaxy-map hook and the
 atmosphere-kind clouds).

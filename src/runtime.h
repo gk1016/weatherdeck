@@ -402,6 +402,9 @@ namespace edworld
     float dust{0.f};
     ///\brief the dust's colour, RRGGBB, lit by the star
     std::uint32_t dust_tint{0xA8957Au};
+    ///rief (W4, an override, not physics) the storm deck (src/storm_deck.h): 0 = the layer as the kind gives it, 1 = a
+    /// dense, dark-based deck low over the ground on any kind; between, a blend
+    float storm{0.f};
     ///\brief how often, at most, they are read (milliseconds)
     std::uint32_t galmap_interval_ms{500};
     ///\brief the pad's text read (2026-10-24, src/pad_text_read.h): 1 = the tower's notice in that box gives the pad and

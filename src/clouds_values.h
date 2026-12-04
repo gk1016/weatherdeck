@@ -8,6 +8,7 @@
 #include "fits.h"
 #include "lightning.h"
 #include "runtime.h"
+#include "storm_deck.h"
 
 #include <algorithm>
 #include <array>
@@ -17,9 +18,10 @@
 namespace edworld
   {
   ///\brief 128 before W2, then 128..131 the precipitation's streaks and the ground fog, W3 132..135 the planet the
-  /// overrides are drawn for without the kind's clouds, 136..155 the lightning's flashes, 156..159 the dust; whole rows of four floats (a constant buffer is a multiple of 16
+  /// overrides are drawn for without the kind's clouds, 136..155 the lightning's flashes, 156..159 the dust, W4 160..163
+  /// the flashes' bolts and 164..167 their seeds; whole rows of four floats (a constant buffer is a multiple of 16
   /// bytes), the same size as clouds3d.hlsl declares (render_test reads it back)
-  inline constexpr std::size_t clouds_value_count{160u};
+  inline constexpr std::size_t clouds_value_count{168u};
   static_assert(clouds_value_count % 4u == 0u);
 
   ///\brief the planet the clouds are for, as read off the game (hooks.cc) or set by a test
@@ -107,6 +109,7 @@ namespace edworld
     s.lightning = std::min(s.lightning, lightning_most);
     s.lightning_gain = s.lightning_gain > 0.f ? std::min(s.lightning_gain, 3.f) : 0.f;  // NaN as 0
     s.dust = s.dust > 0.f ? std::min(s.dust, 1.f) : 0.f;
+    s.storm = storm_amount(s.storm);
     }
 
   ///\brief whether an override is on (W3, the W2 finding 1): rain or forced snow (precipitation 2, 3), the ground fog,
@@ -117,7 +120,8 @@ namespace edworld
     return s.precipitation >= 2u or s.fog > 0.f or s.lightning != 0u or s.dust > 0.f;
     }
 
-  ///\brief W3: the lightning's values 136..155 (clouds3d.hlsl flash_at, flash_power) and 134 (flash_storms_only): the
+  ///\brief W3: the lightning's values 136..155 (clouds3d.hlsl flash_at, flash_power), W4 160..167 (bolt_power, bolt_seed)
+  /// and 134 (flash_storms_only): the
   /// flashes live at the frame's time on the planet `p`, its storms `storms` (none without the kind's clouds); nothing
   /// with `lightning` 0
   inline auto clouds_lightning_values(settings_t const & s, clouds_planet_t const & p, cyclone_set_t const & storms,
@@ -134,6 +138,9 @@ namespace edworld
       std::copy(l.dir.begin(), l.dir.end(), v.begin() + 136 + i * 4u);
       v[139u + i * 4u] = l.size;
       v[152u + i] = live.power[i];
+      // W4: the bolt of its first strike and the number its shape is drawn from
+      v[160u + i] = live.bolt[i];
+      v[164u + i] = lightning_bolt_seed(l);
       }
     v[134] = mode == static_cast<std::uint32_t>(lightning_e::storms) ? 1.f : 0.f;
     }
@@ -192,6 +199,18 @@ namespace edworld
     if(v[156] > 0.f)
       for(std::size_t k{}; k != 3u; ++k)
         v[157u + k] = static_cast<float>((s.dust_tint >> (16u - 8u * k)) & 0xffu) / 255.f;
+    // W4: the storm deck over the clouds above (every planet whose kind is not drawn); nothing with storm 0
+    float const storm{storm_amount(s.storm)};
+    if(storm > 0.f)
+      {
+      storm_layer_t const deck{storm_deck({v[0], v[1], v[2], v[6], v[9], v[5]}, storm, p.radius)};
+      v[0] = deck.bottom;
+      v[1] = deck.top;
+      v[2] = deck.cover;
+      v[6] = deck.opacity;
+      v[9] = deck.under_gain;
+      v[5] = deck.density;
+      }
     bool const by_kind{s.clouds_by_kind and p.kind != atmosphere_kind_e::unknown};
     if(not by_kind)
       {
@@ -293,6 +312,18 @@ namespace edworld
       {
       v[36] = v[35] + (v[36] - v[35]) * 2.f;
       v[85] = 2.f;
+      }
+    // W4: the kind's layer as a storm deck (after the storms' tower), seen from under it as dark as its thickness makes
+    // it, its weather's clear regions closed
+    if(storm > 0.f)
+      {
+      storm_layer_t const deck{storm_deck({v[35], v[36], v[37], v[38], start.clouds_under_gain}, storm, p.radius)};
+      v[35] = deck.bottom;
+      v[36] = deck.top;
+      v[37] = deck.cover;
+      v[38] = deck.opacity;
+      v[9] = deck.under_gain;
+      v[89] *= 1.f - storm;
       }
     // W3: the lightning, in the storms drawn (grown in as they are) and about the eye
     cyclone_set_t drawn{report.storms};

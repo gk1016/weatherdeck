@@ -256,10 +256,22 @@ hide those behind them. `snow_gain` scales how many.
 
 ## Overrides (not physical)
 
-Everything above follows the physics of the atmosphere's kind. These settings (W2 and W3, 2026-12-03) put weather there
+Everything above follows the physics of the atmosphere's kind. These settings (W2 to W4, 2026-12-03/04) put weather there
 by the player's choice instead; with their defaults nothing changes. They are drawn on whatever planet the clouds are
 drawn for: the kind's planet, or with `clouds_by_kind` 0 (or no kind known) the planet the clouds are for, read the same
 way (before W3 they vanished with `clouds_by_kind` 0).
+
+**`storm`** (0..1, W4): the storm deck. The layer drawn - the kind's, or the clouds above on a planet whose kind is not
+known - becomes a deck whatever the kind gives (`src/storm_deck.h`): its cover towards 1.5 in the shader's terms (its
+edge is 0.62 - 0.3 cover, so 1.5 covers about 0.95 of the sky seen from under it; 0.95 left half of it open), its
+opacity towards 0.95 and its density four times, its floor lowered to 1.75 km over the planet's mean radius where it
+is higher, its top raised by a quarter of its thickness, the weather's clear regions closed (`clouds_weather`'s shift
+taken out), and its underside darkened: the gain the clouds are seen with from under them times the star's light
+through the deck, e times less every 8 km of its thickness and at least 0.12 of it, so the base is grey to dark, not a
+white haze. Every value is a linear blend with `storm`; `0` changes nothing (byte for byte). Only the values the shader
+gets change; the layer's own settings (`clouds_cover`, `clouds_bottom`, ...) stay read at the start. The floor is over
+the mean radius, not the ground under you: on high ground the deck is lower over you. A sulphur dioxide planet (a
+thin haze by its kind: opacity 0.30, cover 0.45, its floor 9 km up) under `storm` 1 has a dark overcast from 1.75 km up.
 
 **`precipitation`**: `0` physical (the snow above, byte for byte as before), `1` nothing falls, `2` snow and `3` rain
 on any planet whose kind is known. Rain cannot fall on these planets: every landable atmosphere lies below its gas'
@@ -271,6 +283,17 @@ fall speed; any other takes its typical planet's gas and cold at an assumed 0.1 
 streaks along each drop's way against you, as long as that way over 0.04 s (a cell at the most), 1 to 3 mm across, lit
 by the star in the clouds' colour like the crystals but without their flash. A drop falls about 6.5 m/s in the Earth's
 air and, as the snow, with the square root of the gravity over the air's density, held to 1..40 m/s.
+
+Since W4 rain is drawn apart from the snow (`rain_along`; the snow's crystals are drawn as before): its streaks reach
+150 m, are never narrower on the screen than 1.3 pixels of the target they are drawn in (a full width at half height of
+1.5; at half size a half-size pixel) and at least 8 times as long as they are wide (a cell, 0.8 m, at the most), and are
+as bright at any width (fainter with distance), so they show from a cockpit; their haze over the way is at most 0.2
+(the snow's 0.5 read as fog). Every pixel looks at the same distances, so a streak is drawn whole. How much falls follows
+the cover over you as before, which under the storm deck is the deck's: full rain under it on any kind. Under the
+layer's floor, rain shafts: in cells of 4.5 km of the planet (blown with the low wind) one shaft in two, 0.5 to 1.1 km
+across, from the floor to the ground, streaked and falling at 12 m/s, a grey darker than the deck (e times less of what
+is behind every 600 m at a shaft's middle), up to 40 km away, before the clouds from under the floor and behind them
+from over it.
 
 **`fog`** (0..1) and **`fog_height_m`** (10..5000, 300 by default): a ground fog on any planet whose kind is known,
 thick at the ground (`1`: 1 km to see) and e times thinner each `fog_height_m` up, over the ground under you (on foot,
@@ -285,14 +308,21 @@ flashes inside the clouds. They are scheduled on the CPU (`src/lightning.h`) fro
 of the planet (a flash somewhere in its inner half) and the sky about you (a flash within 40 km of the ground under
 you); with `1` the flashes about you light only where your ray's middle is in a storm, and a planet without the kind's
 storms (`clouds_by_kind` 0, `clouds_cyclones` 0, its day not read) has only those. A storm flashes about 6 times a
-minute and the sky about you about 4 (at `3`: 20 and 15). Each flash lasts 0.1 to 0.4 s: a first strike and one or two
+minute and the sky about you about 4 (at `3`: 20 and, since W4, 36, so that under a deck a flash is seen at least every
+5 s). Each flash lasts 0.1 to 0.4 s: a first strike and one or two
 re-strikes, each rising in 4 ms and dying e times in 35 ms. The four brightest live ones go to the shader. Each lights
 the cloud about its point, a third of the way up the layer, falling off as a Gaussian of 0.8 times the layer's
 thickness (held to 2..8 km, times the flash's own 0.7..1.3); the light is blue-white, its own (about the star's level in
 the game's units, so as bright at night), and as strong as the cover your ray found in the clouds. It is worked out
 once for the ray, where it comes nearest each flash in the layer, apart from the clouds' march, which stays as it
-was. No light falls on the ground or the ships (the game's shaders are not touched), and there are no bolts and no
-sound.
+was. Since W4 by day the flash's light is at least 4 times the day-lit cloud's as it is seen from where you are (the
+star's light, `clouds_light`, the gain from under or over the layer, the star's height over your ground); at night it
+is as in W3. A flash within 30 km of the ground under you also lifts the whole deck for its moment, 0.3 of its light
+(not a flash about you with `1`). Each flash's first strike draws a bolt: a thin, jagged line from the layer's floor to
+the ground under the flash's place, jagged every 160 m with three branches fading along their length, at least a pixel
+wide with a soft glow, six times the flash's light, from a hash of the flash (no geometry), hidden behind the ground or
+a ship, in front of the clouds from under the floor and behind them from over it. No light falls on the ground or the
+ships (the game's shaders are not touched), and there is no sound.
 
 **`dust`** (0..1) and **`dust_tint`** (RRGGBB, a grey-tan `A8957A` by default): a dust storm, drawn the ground fog's way
 (the way to the scene, the ground's sphere or 200 km, 8 pieces, near the ground only), three times as high as
@@ -300,6 +330,6 @@ sound.
 across (0.3 to 1.7 times the mean), blown about the planet's axis with the clouds' clock at the layer's low wind. It is
 lit by the star in `dust_tint` and only darkens at night. With the fog it stands in front of it.
 
-The weather menu's `Storm` preset sets rain, a fog of 0.3 and lightning in its storms; `Fog` a thick, low fog (0.7,
-150 m); `Thunderstorm` rain, a fog of 0.3, frequent lightning, storms and intensity 2; `Dust storm` dust 0.8 under thin
-clouds (intensity 0.5).
+The weather menu's `Storm` preset sets the storm deck, rain, a fog of 0.3 and lightning in its storms; `Overcast` half
+the storm deck; `Fog` a thick, low fog (0.7, 150 m); `Thunderstorm` the storm deck, rain, a fog of 0.1 (W4: the deck and
+the rain, not fog), frequent lightning, storms and intensity 2; `Dust storm` dust 0.8 under thin clouds (intensity 0.5).

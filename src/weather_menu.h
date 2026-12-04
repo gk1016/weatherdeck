@@ -188,6 +188,7 @@ namespace edworld
       case weather_row_e::lightning: return static_cast<float>(s.lightning);
       case weather_row_e::lightning_gain: return s.lightning_gain;
       case weather_row_e::dust: return s.dust;
+      case weather_row_e::storm: return s.storm;
       case weather_row_e::count: break;
       }
     return 0.f;
@@ -222,6 +223,7 @@ namespace edworld
       case weather_row_e::lightning: s.lightning = v > 0.f ? static_cast<std::uint32_t>(std::min(v, 3.f) + 0.5f) : 0u; break;
       case weather_row_e::lightning_gain: s.lightning_gain = v; break;
       case weather_row_e::dust: s.dust = v; break;
+      case weather_row_e::storm: s.storm = v; break;
       case weather_row_e::count: break;
       }
     }

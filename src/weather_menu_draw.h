@@ -1,5 +1,5 @@
 // edworld — the weather menu as it is drawn: its lines made from the rows' values (make_menu_view) and drawn into a
-// Dear ImGui draw list (draw_menu_view): a dark translucent box, the title, a line a row (its key, its value, its
+// Dear ImGui draw list (draw_menu_view): a dark opaque box (W4), the title, a line a row (its key, its value, its
 // range from the table of settings), the selected row lit, the keys at the bottom. No state and no Windows, so
 // test/render_test.cc draws the same picture the game gets (test/data/render/weather_menu.png).
 #pragma once
@@ -26,6 +26,7 @@ namespace edworld
     std::array<char, 48> value{};
     std::string_view range;
     bool changed{};  ///< not the value it had when the menu opened
+    bool not_physical{};  ///< (W4) a row's value not Physical's: shown with a `*`
     };
 
   inline constexpr std::size_t menu_line_count{weather_row_count + 1u};
@@ -81,15 +82,19 @@ namespace edworld
       line.label = weather_rows[i].label;
       line.key = weather_rows[i].key;
       std::span<std::string_view const> const names{weather_row_names(static_cast<weather_row_e>(i))};
+      // W4: a `*` after a value that is not Physical's (as weather_preset_of tells them apart)
+      line.not_physical = detail::weather_abs(now[i] - weather_physical[i]) >= 0.005f;
+      std::string_view const mark{line.not_physical ? " *" : ""};
       if(weather_rows[i].toggle)
-        std::format_to_n(line.value.data(), line.value.size() - 1u, "{}", now[i] > 0.5f ? "on" : "off");
+        std::format_to_n(line.value.data(), line.value.size() - 1u, "{}{}", now[i] > 0.5f ? "on" : "off", mark);
       else if(not names.empty())  // a whole value by its name (precipitation), held to the names there are
-        std::format_to_n(line.value.data(), line.value.size() - 1u, "{}",
-                         names[static_cast<std::size_t>(now[i] > 0.f ? std::min(std::round(now[i]), static_cast<float>(names.size() - 1u)) : 0.f)]);
+        std::format_to_n(line.value.data(), line.value.size() - 1u, "{}{}",
+                         names[static_cast<std::size_t>(now[i] > 0.f ? std::min(std::round(now[i]), static_cast<float>(names.size() - 1u)) : 0.f)],
+                         mark);
       else if(weather_rows[i].per == 1u)  // whole steps (fog_height_m, W3): no decimals
-        std::format_to_n(line.value.data(), line.value.size() - 1u, "{:.0f}", static_cast<double>(now[i]));
+        std::format_to_n(line.value.data(), line.value.size() - 1u, "{:.0f}{}", static_cast<double>(now[i]), mark);
       else
-        std::format_to_n(line.value.data(), line.value.size() - 1u, "{:.2f}", static_cast<double>(now[i]));
+        std::format_to_n(line.value.data(), line.value.size() - 1u, "{:.2f}{}", static_cast<double>(now[i]), mark);
       line.range = ranges[i];
       line.changed = std::fabs(now[i] - at_open[i]) > 1e-4f;
       }
@@ -152,6 +157,7 @@ namespace edworld
       range_w = std::max(range_w, width(menu_line_range(v, i)));
       }
     value_w = std::max(value_w, width("< Thunderstorm >"));
+    value_w = std::max(value_w, width("Thick cloud *"));
     std::string_view const title{v.title.data()};
     float const inner{std::max({label_w + gap + value_w + gap + range_w, width(title), width(menu_hint_rows), width(menu_hint_keys)})};
     float const w{std::ceil(inner + 2.f * pad)};
@@ -163,10 +169,13 @@ namespace edworld
     float const hints_top{rows_top + line * static_cast<float>(slots) + line * 0.5f};
     float const h{std::ceil(hints_top + line * 2.f + pad - line * 0.3f - y)};
     float const round{std::round(size * 0.3f)};
-    dl->AddRectFilled(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x080c12u, 200u), round);
-    dl->AddRect(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x6e8296u, 170u), round, 0, 1.f);
+    // W4: the box, its edge, the title's rule and the selected line's bar opaque (the edge and the rule their earlier
+    // colour as it stood over the box): the label's frame may run more than once a presented frame, and a translucent box
+    // drawn once or twice made the menu flicker (2026-12-04)
+    dl->AddRectFilled(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x080c12u), round);
+    dl->AddRect(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x4c5b6au), round, 0, 1.f);
     text(x + pad, y + pad, 0xe8eef4u, title);
-    dl->AddLine(ImVec2{x + pad, y + pad + line * 1.1f}, ImVec2{x + w - pad, y + pad + line * 1.1f}, colour(0x6e8296u, 140u), 1.f);
+    dl->AddLine(ImVec2{x + pad, y + pad + line * 1.1f}, ImVec2{x + w - pad, y + pad + line * 1.1f}, colour(0x404d5au), 1.f);
     float const value_x{x + pad + label_w + gap};
     float const range_x{value_x + value_w + gap};
     float const lines_top{rows_top + (window.scrolls ? line : 0.f)};
@@ -191,7 +200,7 @@ namespace edworld
       float const ly{lines_top + line * static_cast<float>(i - window.first)};
       if(i == v.selected)
         dl->AddRectFilled(ImVec2{x + pad * 0.5f, ly - line * 0.15f}, ImVec2{x + w - pad * 0.5f, ly + line * 0.85f},
-                          colour(0x3c6496u, 200u), round);
+                          colour(0x3c6496u), round);
       text(x + pad, ly, i == 0u ? 0xe8eef4u : 0xc8ccd0u, l.label);
       if(not l.key.empty())  // the ini's key, small and dim, on the label's baseline
         dl->AddText(font, key_size, ImVec2{x + pad + width(l.label) + std::round(size * 0.6f), ly + (size - key_size) * 0.8f}, colour(0x8a9098u),

@@ -92,6 +92,8 @@ namespace
     bool by_kind{true};             ///< clouds_by_kind (W3: the overrides without the kind's clouds)
     std::uint32_t lightning{};      ///< lightning (W3), 0 = none
     float dust{};                   ///< dust (W3), 0 = none
+    float storm{};                  ///< storm (W4, the storm deck), 0 = none
+    bool bolt{true};                ///< false: the bolts' values (160..163) left 0, the flashes' light alone (W4)
     float seconds{1000.f};
     float day_fade{1.f};
     float show{1.f};  ///< the picture's brightness (the night's: the aurora seen)
@@ -346,6 +348,7 @@ namespace
     settings.clouds_by_kind = s.by_kind ? 1u : 0u;
     settings.lightning = s.lightning;
     settings.dust = s.dust;
+    settings.storm = s.storm;
     settings.precipitation = s.snow ? s.precipitation : 0u;
     clouds_planet_t planet{};
     planet.kind = s.kind;
@@ -376,6 +379,8 @@ namespace
       }
     std::array<float, clouds_value_count> values{};
     (void)clouds_values(settings, settings, planet, now, values);
+    if(not s.bolt)
+      std::fill(values.begin() + 160, values.begin() + 164, 0.f);
 
     g.ctx->UpdateSubresource(g.object, 0, nullptr, object.data(), 0, 0);
     g.ctx->UpdateSubresource(g.frame, 0, nullptr, frame.data(), 0, 0);
@@ -631,7 +636,7 @@ namespace
   /// open on clouds_cyclones with the Storm preset's values but the tint changed (Custom), the ranges from the table
   /// of settings (src/settings_log.cc). RGB8, menu_width x menu_height; empty when something could not be made. W3: the
   /// picture's size and the line selected given (the rows scroll in a low picture, W2 finding 2)
-  auto draw_menu(ID3D11Device * device, ID3D11DeviceContext * ctx, UINT menu_width, UINT menu_height, std::size_t selected)
+  auto draw_menu(ID3D11Device * device, ID3D11DeviceContext * ctx, UINT menu_width, UINT menu_height, std::size_t selected, int times = 1)
     -> std::vector<std::uint8_t>
     {
     std::vector<std::uint8_t> rgb;
@@ -702,7 +707,9 @@ namespace
         table_ranges[i] = menu_setting_range(weather_rows[i].key);
       menu_view_t const view{make_menu_view(now, weather_physical, selected, 3u, "F10", table_ranges)};
       hud_span_t const hud{hud_span(menu_width, menu_height)};
-      draw_menu_view(dl, font, size, static_cast<float>(hud.left) + std::round(size * 1.5f), std::round(sh * 0.2f), view, sh - std::round(size * 1.5f));
+      // W4: `times` draws in the frame, as the label's frame may run more than once a presented frame
+      for(int t{}; t != times; ++t)
+        draw_menu_view(dl, font, size, static_cast<float>(hud.left) + std::round(size * 1.5f), std::round(sh * 0.2f), view, sh - std::round(size * 1.5f));
       ImGui::Render();
       ctx->OMSetRenderTargets(1, &rtv, nullptr);
       ctx->PSSetShaderResources(1, 1, &white);
@@ -874,6 +881,241 @@ namespace
     }
 
   auto widen(std::string const & s) -> std::wstring { return std::wstring(s.begin(), s.end()); }
+
+  ///\brief W4: the scene drawn into a picture of w x h as the game draws it: at full size, or (`half`) the volume into a
+  /// cleared target of half the size laid over the picture by clouds_up.hlsl, as hooks.cc draw_volume and bench above do;
+  /// `depth` the picture's depth (reversed, w x h; empty: nothing in front). Premultiplied colour and cover, w x h x 4
+  auto draw_sized(gpu_t const & g, scene_t const & s, UINT w, UINT h, bool half, std::vector<float> const & depth = {}) -> std::vector<float>
+    {
+    std::vector<float> out(std::size_t{w} * h * 4u, 0.f);
+    auto const texture{[&](UINT tw, UINT th, DXGI_FORMAT f, UINT bind, void const * data = nullptr, UINT pitch = 0u, D3D11_USAGE usage = D3D11_USAGE_DEFAULT,
+                           UINT cpu = 0u) -> ID3D11Texture2D *
+                         {
+                           D3D11_TEXTURE2D_DESC d{};
+                           d.Width = tw;
+                           d.Height = th;
+                           d.MipLevels = d.ArraySize = 1;
+                           d.Format = f;
+                           d.SampleDesc.Count = 1;
+                           d.BindFlags = bind;
+                           d.Usage = usage;
+                           d.CPUAccessFlags = cpu;
+                           D3D11_SUBRESOURCE_DATA init{data, pitch, 0};
+                           ID3D11Texture2D * tex{};
+                           g.device->CreateTexture2D(&d, data ? &init : nullptr, &tex);
+                           return tex;
+                         }};
+    std::vector<float> const zero(depth.empty() ? std::size_t{w} * h : 0u, 0.f);
+    ID3D11Texture2D * const depth_tex{texture(w, h, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depth.empty() ? zero.data() : depth.data(),
+                                              w * 4u)};
+    ID3D11Texture2D * const full{texture(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET)};
+    ID3D11Texture2D * const staging{texture(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT, 0u, nullptr, 0u, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ)};
+    ID3D11Texture2D * const half_tex{half ? texture(w / 2u, h / 2u, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)
+                                       : nullptr};
+    ID3D11ShaderResourceView * depth_view{};
+    ID3D11RenderTargetView * full_rtv{};
+    ID3D11ShaderResourceView * half_view_w4{};
+    ID3D11RenderTargetView * half_rtv_w4{};
+    ID3D11VertexShader * up_vs{};
+    ID3D11PixelShader * up_ps{};
+    ID3D11BlendState * over{};
+    if(depth_tex)
+      g.device->CreateShaderResourceView(depth_tex, nullptr, &depth_view);
+    if(full)
+      g.device->CreateRenderTargetView(full, nullptr, &full_rtv);
+    if(half_tex)
+      {
+      g.device->CreateShaderResourceView(half_tex, nullptr, &half_view_w4);
+      g.device->CreateRenderTargetView(half_tex, nullptr, &half_rtv_w4);
+      }
+    if(half)
+      {
+      g.device->CreateVertexShader(g_clouds_up_vs, sizeof g_clouds_up_vs, nullptr, &up_vs);
+      g.device->CreatePixelShader(g_clouds_up_ps, sizeof g_clouds_up_ps, nullptr, &up_ps);
+      D3D11_BLEND_DESC blend{};
+      blend.RenderTarget[0].BlendEnable = TRUE;
+      blend.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+      blend.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+      blend.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+      blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+      blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+      blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+      g.device->CreateBlendState(&blend, &over);
+      }
+    bool const ready{depth_view and full_rtv and staging and (not half or (half_rtv_w4 and half_view_w4 and up_vs and up_ps and over))};
+    if(ready)
+      {
+      float const clear[4]{};
+      g.ctx->ClearRenderTargetView(full_rtv, clear);
+      set_scene(g, s, w, h, half ? 2.f : 1.f);
+      g.ctx->PSSetShaderResources(0, 1, &depth_view);
+      if(half)
+        {
+        g.ctx->ClearRenderTargetView(half_rtv_w4, clear);
+        g.ctx->OMSetRenderTargets(1, &half_rtv_w4, nullptr);
+        D3D11_VIEWPORT const port{0.f, 0.f, static_cast<float>(w / 2u), static_cast<float>(h / 2u), 0.f, 1.f};
+        g.ctx->RSSetViewports(1, &port);
+        g.ctx->DrawIndexed(g.index_count, 0, 0);
+        g.ctx->OMSetRenderTargets(1, &full_rtv, nullptr);
+        D3D11_VIEWPORT const full_port{0.f, 0.f, static_cast<float>(w), static_cast<float>(h), 0.f, 1.f};
+        g.ctx->RSSetViewports(1, &full_port);
+        g.ctx->IASetInputLayout(nullptr);
+        g.ctx->VSSetShader(up_vs, nullptr, 0);
+        g.ctx->PSSetShader(up_ps, nullptr, 0);
+        g.ctx->PSSetShaderResources(1, 1, &half_view_w4);
+        g.ctx->OMSetBlendState(over, nullptr, 0xffffffffu);
+        g.ctx->Draw(3, 0);
+        }
+      else
+        {
+        g.ctx->OMSetRenderTargets(1, &full_rtv, nullptr);
+        D3D11_VIEWPORT const port{0.f, 0.f, static_cast<float>(w), static_cast<float>(h), 0.f, 1.f};
+        g.ctx->RSSetViewports(1, &port);
+        g.ctx->DrawIndexed(g.index_count, 0, 0);
+        }
+      ID3D11ShaderResourceView * const none[2]{};
+      g.ctx->PSSetShaderResources(0, 2, none);
+      g.ctx->OMSetRenderTargets(0, nullptr, nullptr);
+      g.ctx->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+      g.ctx->CopyResource(staging, full);
+      D3D11_MAPPED_SUBRESOURCE m{};
+      if(SUCCEEDED(g.ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
+        {
+        for(UINT y{}; y != h; ++y)
+          std::memcpy(out.data() + std::size_t{y} * w * 4u, static_cast<std::uint8_t const *>(m.pData) + std::size_t{y} * m.RowPitch, w * 16u);
+        g.ctx->Unmap(staging, 0);
+        }
+      }
+    for(IUnknown * u: std::initializer_list<IUnknown *>{over, up_ps, up_vs, half_rtv_w4, half_view_w4, full_rtv, depth_view, half_tex, staging, full, depth_tex})
+      if(u)
+        u->Release();
+    return out;
+    }
+
+  ///\brief W4: flat ground `below_m` under the eye of `s` (the camera as set_scene makes it, the planet's curve left out
+  /// over the few tens of km it is looked at), in a picture w x h: each pixel's reversed depth (1 / the distance along the
+  /// view; 0 sky), its distance along its ray (metres, 0 sky) and its square of a 250 m checkerboard (1 or 2; 0 sky)
+  struct ground_t
+    {
+    std::vector<float> depth;
+    std::vector<float> metres;
+    std::vector<std::uint8_t> square;
+    };
+
+  auto make_ground(scene_t const & s, UINT w, UINT h, float below_m, float ridge_m = 0.f) -> ground_t
+    {
+    ground_t n{};
+    n.depth.assign(std::size_t{w} * h, 0.f);
+    n.metres.assign(std::size_t{w} * h, 0.f);
+    n.square.assign(std::size_t{w} * h, 0u);
+    float const r{s.radius};
+    vec_t const eye{s.eye * r};
+    vec_t const forward{normalized(s.look * r - eye)};
+    vec_t const up_hint{normalized(s.eye)};
+    vec_t const right{normalized(cross(up_hint, forward))};
+    vec_t const up{cross(forward, right)};
+    float const sy{1.f / std::tan(0.5f * 1.0471976f)};
+    float const sx{sy * static_cast<float>(h) / static_cast<float>(w)};
+    vec_t const level{normalized(forward - up_hint * dot(forward, up_hint))};
+    vec_t const side{cross(up_hint, level)};
+    for(UINT y{}; y != h; ++y)
+      for(UINT x{}; x != w; ++x)
+        {
+        float const a{((static_cast<float>(x) + 0.5f) / static_cast<float>(w) * 2.f - 1.f) / sx};
+        float const b{(1.f - (static_cast<float>(y) + 0.5f) / static_cast<float>(h) * 2.f) / sy};
+        vec_t const d{forward + right * a + up * b};  // one metre along the view a step
+        float const down{dot(d, up_hint)};
+        auto const cell{[](float v) { return static_cast<long long>(std::floor(v / 250.f)); }};
+        std::size_t const i{std::size_t{y} * w + x};
+        // a ridge `ridge_m` ahead, 800 m high over the ground, standing across the level way (terrain at that distance)
+        float const ahead{dot(d, level)};
+        if(ridge_m > 0.f and ahead > 0.f)
+          {
+          float const t{ridge_m / ahead};
+          vec_t const at{d * t};
+          float const over{dot(at, up_hint) + below_m};
+          if(over >= 0.f and over <= 800.f)
+            {
+            n.depth[i] = 1.f / t;
+            n.metres[i] = t * std::sqrt(dot(d, d));
+            n.square[i] = ((cell(dot(at, side)) + cell(over)) & 1) != 0 ? 2u : 1u;
+            continue;
+            }
+          }
+        if(down >= 0.f)
+          continue;
+        float const t{below_m / -down};
+        vec_t const at{d * t};
+        n.depth[i] = 1.f / t;
+        n.metres[i] = t * std::sqrt(dot(d, d));
+        n.square[i] = ((cell(dot(at, level)) + cell(dot(at, side))) & 1) != 0 ? 2u : 1u;
+        }
+    return n;
+    }
+
+  ///\brief W4: a picture shown over what stands behind it: the ground's squares lit by day (dark and light, the terrain's
+  /// contrast; times `ground_light`, at night less) and a day's sky (`sky`; false: black, as from orbit or at night)
+  auto over_ground(std::vector<float> const & p, ground_t const & ground, bool sky, float ground_light = 1.f) -> std::vector<float>
+    {
+    std::vector<float> shown{p};
+    for(std::size_t i{}; i != p.size() / 4u; ++i)
+      {
+      std::uint8_t const q{ground.square.empty() ? std::uint8_t{0u} : ground.square[i]};
+      float const behind[3]{q == 0u ? (sky ? 0.20f : 0.f) : q == 1u ? 0.05f : 0.16f, q == 0u ? (sky ? 0.26f : 0.f) : q == 1u ? 0.06f : 0.18f,
+                            q == 0u ? (sky ? 0.36f : 0.f) : q == 1u ? 0.04f : 0.12f};
+      for(std::size_t k{}; k != 3u; ++k)
+        shown[i * 4u + k] += (1.f - p[i * 4u + 3u]) * behind[k] * (q == 0u ? 1.f : ground_light);
+      }
+    return shown;
+    }
+
+  ///\brief W4: the ground's contrast seen from `from_m` to `to_m` along the ray: the mean light (r + g + b) of the light
+  /// squares less the dark ones' in the picture `shown` (over_ground's)
+  auto ground_contrast(std::vector<float> const & shown, ground_t const & ground, float from_m, float to_m) -> double
+    {
+    double light[3]{}, count[3]{};
+    for(std::size_t i{}; i != ground.metres.size(); ++i)
+      if(ground.square[i] != 0u and ground.metres[i] >= from_m and ground.metres[i] <= to_m)
+        {
+        light[ground.square[i]] += shown[i * 4u] + shown[i * 4u + 1u] + shown[i * 4u + 2u];
+        count[ground.square[i]] += 1.;
+        }
+    if(count[1] < 1. or count[2] < 1.)
+      return 0.;
+    return light[2] / count[2] - light[1] / count[1];
+    }
+
+  ///\brief W4: a picture of any size as 8 bits a channel (to_rgb8's way)
+  auto to_rgb8_any(std::vector<float> const & p, float show) -> std::vector<std::uint8_t>
+    {
+    std::vector<std::uint8_t> out(p.size() / 4u * 3u);
+    for(std::size_t i{}, o{}; i != p.size(); i += 4u, o += 3u)
+      for(std::size_t k{}; k != 3u; ++k)
+        out[o + k] = static_cast<std::uint8_t>(std::lround(std::min(std::sqrt(std::max(p[i + k] * show, 0.f)), 1.f) * 255.f));
+    return out;
+    }
+
+  ///\brief W4: the mean cover and light (r + g + b) over the rows `from_row`..`to_row` of a w-wide picture
+  auto measure_rows(std::vector<float> const & p, UINT w, UINT from_row, UINT to_row) -> measure_t
+    {
+    measure_t m{};
+    double n{};
+    for(UINT y{from_row}; y < to_row; ++y)
+      for(UINT x{}; x != w; ++x)
+        {
+        std::size_t const i{(std::size_t{y} * w + x) * 4u};
+        m.cover += p[i + 3u];
+        m.light += p[i] + p[i + 1u] + p[i + 2u];
+        n += 1.;
+        }
+    if(n > 0.)
+      {
+      m.cover /= n;
+      m.light /= n;
+      }
+    return m;
+    }
   }  // namespace
 
 auto main(int argc, char ** argv) -> int
@@ -980,6 +1222,18 @@ auto main(int argc, char ** argv) -> int
         {.name = "ground_everything", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f},
          .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius}, .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 3u,
          .intensity = 2.f, .weather = 2.f, .fog = 0.5f, .lightning = 3u, .dust = 0.8f},
+        // W4: the storm deck (storm 1) on the same ground; with rain (its streaks and shafts); with lightning 3 at a time a
+        // bolt is live (its first strike); from orbit by day
+        {.name = "ground_storm", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f}, .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius},
+         .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 1u, .intensity = 2.f, .weather = 2.f, .storm = 1.f},
+        {.name = "ground_storm_rain", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f},
+         .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius}, .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 3u,
+         .intensity = 2.f, .weather = 2.f, .storm = 1.f},
+        {.name = "ground_storm_bolt", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f},
+         .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius}, .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 1u,
+         .intensity = 2.f, .weather = 2.f, .lightning = 3u, .storm = 1.f},
+        {.name = "orbit_day_2R_storm", .kind = p.kind, .radius = p.radius, .eye = {2.f, 0.3f, 0.2f}, .look = {0.f, 0.f, 0.f}, .activity = 7.f,
+         .storm = 1.f},
       };
       for(scene_t s: scenes)
         {
@@ -1002,7 +1256,7 @@ auto main(int argc, char ** argv) -> int
             now.flicker_s = now.seconds;
             std::array<float, clouds_value_count> v{};
             (void)clouds_values(settings, settings, planet, now, v);
-            if(v[152] > 0.3f)
+            if(s.storm > 0.f ? v[160] > 0.3f : v[152] > 0.3f)  // W4: with the deck, a bolt live
               {
               s.seconds = now.seconds;
               break;
@@ -1279,6 +1533,7 @@ auto main(int argc, char ** argv) -> int
                              settings.clouds_physics_intensity = s.intensity;
                              settings.clouds_weather = s.weather;
                              settings.lightning = s.lightning;
+                             settings.storm = s.storm;
                              clouds_planet_t planet{};
                              planet.kind = s.kind;
                              planet.radius = s.radius;
@@ -1414,6 +1669,280 @@ auto main(int argc, char ** argv) -> int
     if(fixture.view)
       fixture.view->Release();
   }
+  // W4: pictures the game's size (1920x1080), at full size and (half) as the game draws them at half size; the ground and a
+  // ridge 10 km ahead behind them, under a day's sky (from orbit: black)
+  constexpr UINT big_w{1920u}, big_h{1080u};
+  auto const big_picture{[&](std::string const & name, std::vector<float> const & shown, float show)
+                           { compare(name, to_rgb8_any(shown, show), big_w, big_h); }};
+  float const r_so2{2892152.f};  // the SulphurDioxide planet of Graham's first flight (edworld.log, 2026-12-04)
+  float const r_co2{atmosphere_physics_table[static_cast<std::size_t>(atmosphere_kind_e::carbon_dioxide) - 1u].radius_km * 1000.f};
+  // over the ground under the eye by `height_m`, looking along it and a little down (on the ground: a little up), the
+  // star high in the morning; the clouds as Storm sets them (intensity 2, weather 2, cyclones), the deck by `storm`
+  auto const low_scene{[](std::string name, atmosphere_kind_e kind, float r, float height_m, float storm) -> scene_t
+                         {
+                           float const e{1.f + height_m / r};
+                           float const tilt{height_m < 10.f ? 0.05f : -0.1f};
+                           return {.name = std::move(name), .kind = kind, .radius = r, .eye = {e, 0.f, 0.f}, .look = {e + tilt / r, 0.f, 1.f / r},
+                                   .sun = {1.f, 0.25f, -0.6f}, .activity = 3.f, .field = 1.f, .aurora = false, .intensity = 2.f, .weather = 2.f,
+                                   .storm = storm};
+                         }};
+  // W4 criterion 1: the storm deck (storm 1) by day on sulphur dioxide (a haze by its kind) and carbon dioxide: from orbit
+  // over the lit side, from the air under the deck (1.2 km: the deck's floor is 1.75 km) and from 3 km (inside the deck:
+  // the plan's "from 3 km under the deck" and its 1.5-2 km floor disagree)
+  for(auto const & [kind, r, n]: {std::tuple{atmosphere_kind_e::sulphur_dioxide, r_so2, std::string{"so2"}},
+                                  std::tuple{atmosphere_kind_e::carbon_dioxide, r_co2, std::string{"co2"}}})
+    {
+    scene_t orbit{.name = n + "_storm_orbit_day", .kind = kind, .radius = r, .eye = {1.6f, 0.5f, 0.4f}, .look = {0.f, 0.f, 0.f},
+                  .sun = {1.f, 0.25f, -0.2f}, .activity = 3.f, .field = 1.f, .aurora = false, .intensity = 2.f, .weather = 2.f, .storm = 1.f};
+    scene_t orbit_off{orbit};
+    orbit_off.storm = 0.f;
+    std::vector<float> const orbit_p{draw_sized(g, orbit, big_w, big_h, false)};
+    big_picture(orbit.name, orbit_p, 1.f);
+    measure_t const orbit_m{measure(orbit_p)}, orbit_off_m{measure(draw_sized(g, orbit_off, big_w, big_h, false))};
+    std::printf("      %s storm deck from orbit: cover %.4f, without %.4f\n", n.c_str(), orbit_m.cover, orbit_off_m.cover);
+    check(orbit_m.finite and orbit_m.cover > 1.5 * orbit_off_m.cover, (n + ": the storm deck from orbit covers far more of the disc").c_str());
+    for(float const height_m: {1200.f, 3000.f})
+      {
+      scene_t air{low_scene(n + (height_m < 2000.f ? "_storm_air_day" : "_storm_3km_day"), kind, r, height_m, 1.f)};
+      scene_t air_off{air};
+      air_off.storm = 0.f;
+      ground_t const ground{make_ground(air, big_w, big_h, height_m, 10000.f)};
+      std::vector<float> const air_p{draw_sized(g, air, big_w, big_h, false, ground.depth)};
+      std::vector<float> const off_p{draw_sized(g, air_off, big_w, big_h, false, ground.depth)};
+      big_picture(air.name, over_ground(air_p, ground, true), 1.f);
+      // the sky's part of the picture: the top third
+      measure_t const sky_m{measure_rows(air_p, big_w, 0u, big_h / 3u)}, sky_off_m{measure_rows(off_p, big_w, 0u, big_h / 3u)};
+      double const shade{sky_m.light / std::max(sky_m.cover, 1e-6)}, shade_off{sky_off_m.light / std::max(sky_off_m.cover, 1e-6)};
+      std::printf("      %s storm deck from %.0f m: sky cover %.4f (without %.4f), light per cover %.4f (without %.4f)\n", n.c_str(),
+                  static_cast<double>(height_m), sky_m.cover, sky_off_m.cover, shade, shade_off);
+      check(measure(air_p).finite, (n + ": the storm deck from " + std::to_string(static_cast<int>(height_m)) + " m: no NaN").c_str());
+      if(height_m < 2000.f)
+        {
+        check(sky_m.cover > 0.85 and sky_m.cover > sky_off_m.cover, (n + ": under the storm deck the sky is overcast (cover over 0.85)").c_str());
+        check(shade < 0.6 * shade_off, (n + ": under the storm deck its base is dark: under 0.6 of the light the layer has without it").c_str());
+        // W4 criterion 4: not fog: the ridge 10 km ahead keeps its squares' contrast
+        double const kept{ground_contrast(over_ground(air_p, ground, true), ground, 9000.f, 11000.f)
+                          / ground_contrast(over_ground(std::vector<float>(air_p.size(), 0.f), ground, true), ground, 9000.f, 11000.f)};
+        std::printf("      %s storm deck from %.0f m: the ridge 10 km ahead keeps %.2f of its contrast\n", n.c_str(), static_cast<double>(height_m), kept);
+        check(kept > 0.5, (n + ": under the storm deck (fog 0) the ground 10 km away keeps over half its contrast").c_str());
+        }
+      }
+    }
+  // W4 criterion 2: rain you can see from a cockpit, on sulphur dioxide by day under the Thunderstorm preset's deck (storm
+  // 1, intensity 2, cyclones, rain; its lightning left out here, criterion 3; its fog 0, criterion 4): from the ground and
+  // from the air under the deck (1.2 km), at full size and at half size (the volume drawn into a half target and laid over
+  // the picture by clouds_up.hlsl, as the game does). Streaks: the pixels the rain lights by more than a step of 0.02 of
+  // the light; shafts: runs of 20 and more columns where the rain covers the ground beyond 2 km by 0.12 more than the
+  // rows' least
+  struct shaft_count_t
+    {
+    int streak_pixels{};
+    int shafts{};
+    };
+  auto const rain_seen{[&](std::vector<float> const & on, std::vector<float> const & off, ground_t const & ground) -> shaft_count_t
+                         {
+                           shaft_count_t c{};
+                           // a streak: the light the rain adds standing 0.02 over its mean 4 pixels to the left and right (the haze
+                           // and the shafts are smooth across)
+                           auto const lit{[&](std::size_t i) -> float
+                                            { return (on[i * 4u] + on[i * 4u + 1u] + on[i * 4u + 2u]) - (off[i * 4u] + off[i * 4u + 1u] + off[i * 4u + 2u]); }};
+                           for(UINT y{}; y != big_h; ++y)
+                             for(UINT x{4u}; x + 4u < big_w; ++x)
+                               {
+                               std::size_t const i{std::size_t{y} * big_w + x};
+                               if(lit(i) - 0.5f * (lit(i - 4u) + lit(i + 4u)) > 0.02f)
+                                 ++c.streak_pixels;
+                               }
+                           // each column's cover added by the rain over the ground and the ridge 2..40 km away
+                           std::vector<double> column(big_w, 0.), count(big_w, 0.);
+                           for(UINT y{}; y != big_h; ++y)
+                             for(UINT x{}; x != big_w; ++x)
+                               {
+                               std::size_t const i{std::size_t{y} * big_w + x};
+                               if(ground.metres[i] < 2000.f or ground.metres[i] > 40000.f)
+                                 continue;
+                               column[x] += on[i * 4u + 3u] - off[i * 4u + 3u];
+                               count[x] += 1.;
+                               }
+                           double least{1e9};
+                           for(UINT x{}; x != big_w; ++x)
+                             {
+                             column[x] = count[x] > 0. ? column[x] / count[x] : 0.;
+                             least = std::min(least, column[x]);
+                             }
+                           int run{};
+                           for(UINT x{}; x != big_w; ++x)
+                             {
+                             if(column[x] > least + 0.12)
+                               ++run;
+                             else
+                               {
+                               if(run >= 20)
+                                 ++c.shafts;
+                               run = 0;
+                               }
+                             }
+                           if(run >= 20)
+                             ++c.shafts;
+                           return c;
+                         }};
+  auto const thunder_scene{[&](std::string name, float height_m) -> scene_t
+                             {
+                               scene_t s{low_scene(std::move(name), atmosphere_kind_e::sulphur_dioxide, r_so2, height_m, 1.f)};
+                               s.weather = 1.f;
+                               s.snow = true;
+                               s.precipitation = 3u;
+                               return s;
+                             }};
+  for(float const height_m: {2.f, 1200.f})
+    for(bool const half: {false, true})
+      {
+      std::string const where{height_m < 10.f ? "ground" : "air"};
+      scene_t rain{thunder_scene("so2_thunder_rain_" + where + (half ? "_half" : ""), height_m)};
+      scene_t dry{rain};
+      dry.precipitation = 1u;
+      ground_t const ground{make_ground(rain, big_w, big_h, height_m, 10000.f)};
+      std::vector<float> const rain_p{draw_sized(g, rain, big_w, big_h, half, ground.depth)};
+      std::vector<float> const dry_p{draw_sized(g, dry, big_w, big_h, half, ground.depth)};
+      std::vector<float> const shown{over_ground(rain_p, ground, true)};
+      big_picture(rain.name, shown, 1.f);
+      shaft_count_t const seen{rain_seen(rain_p, dry_p, ground)};
+      std::printf("      %s: %d pixels lit by the streaks, %d shaft(s) over the ground 2..40 km away\n", rain.name.c_str(), seen.streak_pixels,
+                  seen.shafts);
+      check(measure(rain_p).finite and seen.streak_pixels > 2000, (rain.name + ": the rain's streaks plainly seen (over 2000 pixels)").c_str());
+      check(seen.shafts >= 1, (rain.name + ": at least one rain shaft seen").c_str());
+      // W4 criterion 4: not fog: the ridge 10 km ahead keeps its squares' contrast through the rain, its haze and shafts
+      double const kept{ground_contrast(shown, ground, 9000.f, 11000.f)
+                        / ground_contrast(over_ground(std::vector<float>(rain_p.size(), 0.f), ground, true), ground, 9000.f, 11000.f)};
+      std::printf("      %s: the ridge 10 km ahead keeps %.2f of its contrast\n", rain.name.c_str(), kept);
+      check(kept > 0.3, (rain.name + ": in the rain (fog 0) the ground 10 km away keeps a third of its contrast and more").c_str());
+      if(height_m < 10.f and not half)
+        {
+        // (a) the rain's gate by the cover over the eye: the deck's; without it the haze of sulphur dioxide (cover 0.45 at
+        // intensity 1, no weather) lets little fall
+        scene_t bare{rain};
+        bare.storm = 0.f;
+        bare.intensity = 1.f;
+        bare.weather = 0.f;  // no overcast region over the eye
+        scene_t bare_dry{bare};
+        bare_dry.precipitation = 1u;
+        shaft_count_t const bare_seen{rain_seen(draw_sized(g, bare, big_w, big_h, false, ground.depth),
+                                                draw_sized(g, bare_dry, big_w, big_h, false, ground.depth), ground)};
+        std::printf("      without the storm deck (the kind's haze, intensity 1, no weather): %d pixels lit by the streaks\n", bare_seen.streak_pixels);
+        check(seen.streak_pixels > 3 * bare_seen.streak_pixels, "so2: full rain under the storm deck, little under the kind's own haze");
+        }
+      }
+  // W4 criterion 3: lightning you can see by day, under the Thunderstorm preset's deck on sulphur dioxide (lightning 3, no
+  // rain here, fog 0): from the ground and from the air under the deck (1.2 km), by day and at night, each at the first time
+  // from 1000 s on that a flash about the eye 3..12 km ahead has its bolt (its first strike) at half its power or more
+  {
+    auto const lightning_values{[&](float seconds) -> std::array<float, clouds_value_count>
+                                  {
+                                    settings_t settings{};
+                                    settings.lightning = 3u;
+                                    settings.storm = 1.f;
+                                    clouds_planet_t planet{};
+                                    planet.kind = atmosphere_kind_e::sulphur_dioxide;
+                                    planet.radius = r_so2;
+                                    planet.kind_weight = 1.f;
+                                    planet.day_s = 30.f * 3600.f;
+                                    planet.day_fade = 1.f;
+                                    planet.spin = -1.f;
+                                    clouds_frame_t now{};
+                                    now.seconds = seconds;
+                                    now.flicker_s = seconds;
+                                    std::array<float, clouds_value_count> v{};
+                                    (void)clouds_values(settings, settings, planet, now, v);
+                                    return v;
+                                  }};
+    float when{-1.f};
+    for(int i{}; i != 60 * 900 and when < 0.f; ++i)
+      {
+      float const seconds{1000.f + static_cast<float>(i) / 60.f};
+      std::array<float, clouds_value_count> const v{lightning_values(seconds)};
+      for(std::size_t k{}; k != 4u; ++k)
+        {
+        vec_t const at{v[136u + k * 4u], v[137u + k * 4u], v[138u + k * 4u]};
+        float const km{std::sqrt(dot(at, at)) * r_so2 / 1000.f};
+        // ahead: west (east under 0) within 35 degrees of the way looked
+        if(v[160u + k] > 0.5f and dot(at, at) < 0.25f and km > 3.f and km < 12.f and -at.x > 1.4f * std::fabs(at.y))
+          when = seconds;
+        }
+      }
+    check(when > 0.f, "lightning 3: a flash about the eye 3..12 km ahead with its bolt within 15 minutes of the schedule");
+    // flashes seen in 5 s spans under the deck, at Frequent (any flash about the eye lifts the deck seen from under it)
+    int spans{}, seen_spans{};
+    for(int span{}; span != 60; ++span)
+      {
+      bool seen{};
+      for(int i{}; i != 5 * 60 and not seen; ++i)
+        {
+        std::array<float, clouds_value_count> const v{lightning_values(2000.f + static_cast<float>(span * 5) + static_cast<float>(i) / 60.f)};
+        for(std::size_t k{}; k != 4u; ++k)
+          seen = seen or (v[152u + k] > 0.3f and v[136u + k * 4u] * v[136u + k * 4u] + v[137u + k * 4u] * v[137u + k * 4u] < 0.25f);
+        }
+      ++spans;
+      seen_spans += seen ? 1 : 0;
+      }
+    std::printf("      lightning 3: a flash about the eye in %d of %d spans of 5 s\n", seen_spans, spans);
+    check(seen_spans * 10 >= spans * 9, "lightning 3: under a storm deck a flash at least every 5 s (90% of 5 s spans and more)");
+    for(bool const night: {false, true})
+      for(float const height_m: {2.f, 1200.f})
+        {
+        if(when < 0.f)
+          break;
+        std::string const name{std::string{"so2_thunder_bolt_"} + (height_m < 10.f ? "ground" : "air") + (night ? "_night" : "_day")};
+        scene_t lit{low_scene(name, atmosphere_kind_e::sulphur_dioxide, r_so2, height_m, 1.f)};
+        lit.weather = 1.f;
+        lit.lightning = 3u;
+        lit.seconds = when;
+        if(night)
+          lit.sun = {-1.f, -0.25f, 0.6f};
+        float const show{night ? 2.f : 1.f};
+        scene_t flash_only{lit};
+        flash_only.bolt = false;
+        scene_t dark{lit};
+        dark.lightning = 0u;
+        ground_t const ground{make_ground(lit, big_w, big_h, height_m, 10000.f)};
+        std::vector<float> const lit_p{draw_sized(g, lit, big_w, big_h, false, ground.depth)};
+        std::vector<float> const flash_p{draw_sized(g, flash_only, big_w, big_h, false, ground.depth)};
+        std::vector<float> const dark_p{draw_sized(g, dark, big_w, big_h, false, ground.depth)};
+        std::vector<float> shown{over_ground(lit_p, ground, not night, night ? 0.02f : 1.f)};
+        big_picture(name, shown, show);
+        // the brightest lit cloud against the same cloud without the flash; the bolt's pixels; the sky's lift
+        double ratio{}, bolt_pixels{};
+        for(std::size_t i{}; i != lit_p.size() / 4u; ++i)
+          {
+          double const with{flash_p[i * 4u] + flash_p[i * 4u + 1u] + flash_p[i * 4u + 2u]};
+          double const without{dark_p[i * 4u] + dark_p[i * 4u + 1u] + dark_p[i * 4u + 2u]};
+          if(dark_p[i * 4u + 3u] > 0.5f and without > 1e-6)
+            ratio = std::max(ratio, with / without);
+          double const bolt{(lit_p[i * 4u] + lit_p[i * 4u + 1u] + lit_p[i * 4u + 2u]) - with};
+          if(bolt > 0.3)
+            bolt_pixels += 1.;
+          }
+        measure_t const sky_lit{measure_rows(flash_p, big_w, 0u, big_h / 3u)}, sky_dark{measure_rows(dark_p, big_w, 0u, big_h / 3u)};
+        std::printf("      %s at %.3f s: the lit cloud %.1f times the cloud without the flash at its brightest; the sky %.5f against %.5f; "
+                    "%.0f bolt pixels\n",
+                    name.c_str(), static_cast<double>(when), ratio, sky_lit.light, sky_dark.light, bolt_pixels);
+        // by day against the day-lit deck; at night the deck without it is black (nothing to compare with), it is lit
+        if(night)
+          check(measure(lit_p).finite and measure(flash_p).light > 0.01, (name + ": the flash lights the deck at night").c_str());
+        else
+          check(measure(lit_p).finite and ratio >= 3., (name + ": the flash lights the deck to 3 times its own light and more").c_str());
+        check(sky_lit.light > 1.1 * sky_dark.light, (name + ": the deck lifted all over (the sky's third 10% lighter and more)").c_str());
+        check(bolt_pixels >= 30., (name + ": a bolt drawn (30 pixels and more)").c_str());
+        if(not night and height_m < 10.f)
+          {
+          // at half size too, as the game draws it
+          scene_t half_lit{lit};
+          half_lit.name = name + "_half";
+          std::vector<float> const half_p{draw_sized(g, half_lit, big_w, big_h, true, ground.depth)};
+          big_picture(half_lit.name, over_ground(half_p, ground, true), show);
+          check(measure(half_p).finite, (half_lit.name + ": drawn at half size").c_str());
+          }
+        }
+  }
   // the weather menu open over a picture (W1), drawn as build_info_after draws it; W3 (W2 finding 2): in a 480-row
   // picture its rows scroll (the line of snow selected, rows hidden above and below, the keys' help in view), in a
   // 1440-row one all of them show
@@ -1424,6 +1953,16 @@ auto main(int argc, char ** argv) -> int
     check(menu.size() == std::size_t{w} * h * 3u, (std::string{"render: the weather menu drawn by Dear ImGui's backend, "} + name).c_str());
     if(not menu.empty())
       compare(name, menu, w, h);
+    // W4 criterion 5: drawn twice in a frame the menu is as drawn once but for its text's soft edges (the box, its edge and
+    // the selected line's bar opaque)
+    std::vector<std::uint8_t> const twice{draw_menu(g.device, g.ctx, w, h, selected, 2)};
+    std::size_t differ{};
+    for(std::size_t i{}; i + 2u < std::min(menu.size(), twice.size()); i += 3u)
+      if(menu[i] != twice[i] or menu[i + 1u] != twice[i + 1u] or menu[i + 2u] != twice[i + 2u])
+        ++differ;
+    std::printf("      %s drawn twice in a frame: %zu of %u pixels differ from once\n", name, differ, w * h);
+    check(twice.size() == menu.size() and differ * 100u < std::size_t{w} * h,
+          (std::string{"render: the weather menu drawn twice in a frame as once but for the text's edges (under 1% of pixels), "} + name).c_str());
     }
   std::printf("render: %d picture(s) in %s; %d compared with a reference, %d different%s\n", pictures, out_dir.c_str(), compared,
               differed, update ? " (references made again)" : "");

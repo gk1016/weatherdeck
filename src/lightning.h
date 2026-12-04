@@ -53,7 +53,8 @@ namespace edworld
       {
       case static_cast<std::uint32_t>(lightning_e::storms): return {6.f, 4.f};
       case static_cast<std::uint32_t>(lightning_e::thick): return {6.f, 4.f};
-      case static_cast<std::uint32_t>(lightning_e::frequent): return {20.f, 15.f};
+      // W4: about the eye 36 a minute, so that under a storm deck a flash is seen at least every 5 s (95% of 5 s spans)
+      case static_cast<std::uint32_t>(lightning_e::frequent): return {20.f, 36.f};
       default: return {0.f, 0.f};
       }
     }
@@ -173,13 +174,35 @@ namespace edworld
     return most;
     }
 
+  ///\brief (W4) how bright the flash's bolt is at `now`, 0..1 before its own power: its first strike's envelope alone (the
+  /// bolt is drawn for the first strike only)
+  [[nodiscard]]
+  inline auto lightning_first_strike(lightning_flash_t const & f, double now) noexcept -> float
+    {
+    double const since{now - f.start};
+    if(since < 0.0 or since > lightning_tail_s)
+      return 0.f;
+    float const rise{static_cast<float>(std::min(since / 0.004, 1.0))};
+    return rise * static_cast<float>(std::exp(-std::max(since - 0.004, 0.0) / 0.035));
+    }
+
+  ///\brief (W4) the flash's own number 0..1 the shader draws its bolt's shape from: the same for the whole flash
+  [[nodiscard]]
+  inline auto lightning_bolt_seed(lightning_flash_t const & f) noexcept -> float
+    {
+    auto const slot{static_cast<std::uint64_t>(std::llround(f.start * 1000.0))};
+    return detail::lightning_draw(detail::lightning_mix(slot ^ (static_cast<std::uint64_t>(f.source) << 40)), 13u);
+    }
+
   ///\brief the flashes live at `now`, the brightest first, at most lightning_live_most; `power` each one's now (its own
-  /// power times its envelope times the gain)
+  /// power times its envelope times the gain); `bolt` (W4) its bolt's now (its own power times its first strike's
+  /// envelope times the gain)
   struct lightning_live_t
     {
     std::uint32_t count{};
     std::array<lightning_flash_t, lightning_live_most> at{};
     std::array<float, lightning_live_most> power{};
+    std::array<float, lightning_live_most> bolt{};
     };
 
   ///\brief the live flashes of the planet `seed` (radius `radius`, metres) at `now` by the setting `mode`, its storms
@@ -211,9 +234,11 @@ namespace edworld
                               {
                               live.at[k] = live.at[k - 1u];
                               live.power[k] = live.power[k - 1u];
+                              live.bolt[k] = live.bolt[k - 1u];
                               }
                             live.at[at] = f;
                             live.power[at] = p;
+                            live.bolt[at] = f.power * lightning_first_strike(f, now) * gain;
                             live.count = std::min<std::uint32_t>(live.count + 1u, lightning_live_most);
                           }};
     for(std::int64_t slot{first}; slot <= last; ++slot)

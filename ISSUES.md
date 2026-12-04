@@ -76,6 +76,33 @@ the W3 wave by design.
 `frame_rows[90].y`) and the dust's look were tuned on render_test pictures only, which have a fixed exposure; the game
 adapts its exposure at night. To judge in game: `lightning_gain` moves it. Found 2026-12-03 in the W3 wave.
 
+**W4-1 (MED, needs Graham)** The W4 plan's storm deck floor ("about 1.5-2 km over the ground under the eye") and its
+pictures "from 3 km under the deck" disagree: with the floor at 1.75 km (`storm_deck_base_m`) an eye at 3 km is inside
+the deck, which from there is grey all round. Graham's first flight was at ~3.4 km, so under Storm/Thunderstorm he would
+fly in cloud and see the rain and bolts only below 1.75 km. W4 took the pictures "from the air" at 1.2 km and kept one at
+3 km (`so2_storm_3km_day.png`, `co2_storm_3km_day.png`) to show it. One constant to change if the floor should sit over
+the usual flying height. Found 2026-12-04 in the W4 wave.
+
+**W4-2 (OBS)** The storm deck's floor is over the planet's mean radius, not the ground under the eye: the CPU does not
+know the eye's distance from the planet's centre, and `fog_eye_m` (Status.json's altitude) is only sent while `fog` is
+on (hooks.cc, untouched in W4). On high ground the deck is lower over you, at the ground where the terrain stands 1.75 km
+over the mean radius. The rain shafts and the bolts reach down to the same mean radius when the fog is off. Found
+2026-12-04 in the W4 wave by design.
+
+**W4-3 (OBS)** Cost under the storm deck (render_test --bench, 1920x1080 at half size, AMD 8060S): from the ground the
+deck alone is +1.18 ms on carbon dioxide (ground_storm 4.597 against ground_off 3.422) and +0.18 ms on argon: denser and
+lower, the march finds cloud at every step. Rain with its shafts is +0.36..0.51 ms over W3's rain (streaks to 150 m and a
+32-step march for the shafts). Everything off: at most +0.067 ms. Found 2026-12-04 in the W4 wave.
+
+**W4-4 (OBS)** Rain's streaks are looked for at 12 distances the same for every pixel (no per-pixel start, which broke
+them into dots), so a far streak is at most a cell (0.8 m) long: dashes beyond ~50 m. The streaks do not take the frame's
+noise shift (`clouds_noise_time`). Whether the fixed distances show as bands when moving is for the game. Found
+2026-12-04 in the W4 wave.
+
+**W4-5 (OBS)** The W4 pictures are 1920x1080 PNGs (15 of them, 16 MB in `test/data/render/`), as the plan asks for
+that size; the checkerboard ground behind them compresses poorly. If the repository's size matters, they could move to
+a smaller size or out of the references. Found 2026-12-04 in the W4 wave.
+
 ### CLOSED
 
 **W1-3 (MED)** tools/test.sh has no way to leave test_app out, so in a lane that forbids writes outside the checkout

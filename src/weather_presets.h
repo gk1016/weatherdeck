@@ -15,6 +15,7 @@ namespace edworld
   ///\brief the menu's weather rows, in the menu's order
   enum struct weather_row_e : std::uint8_t
     {
+    storm,  ///< W4: the storm deck, directly under the preset's line
     physics_intensity,
     weather,
     cyclones,
@@ -56,6 +57,8 @@ namespace edworld
     };
 
   inline constexpr std::array<weather_row_t, weather_row_count> weather_rows{{
+    // W4: 0.05 a step, Shift 0.2
+    {"storm", "Storm deck", false, 0.f, 1.f, 20u, 4u},
     {"clouds_physics_intensity", "Clouds", false, 0.f, 4.f, 10u, 5u},
     {"clouds_weather", "Weather", false, 0.f, 2.f, 10u, 5u},
     {"clouds_cyclones", "Storms", true, 0.f, 1.f, 1u, 1u},
@@ -112,7 +115,7 @@ namespace edworld
     };
 
   ///\brief the table's defaults (runtime.h settings_t), the rows' order
-  inline constexpr weather_values_t weather_physical{1.f, 1.f, 1.f, 0.05f, 1.f, 0.25f, 1.f, 1.f, 1.f, 1.f, 1.f,
+  inline constexpr weather_values_t weather_physical{0.f, 1.f, 1.f, 1.f, 0.05f, 1.f, 0.25f, 1.f, 1.f, 1.f, 1.f, 1.f,
                                                      1.f, 1.f, 1.f, 0.f, 1.f, 0.f, 300.f, 0.f, 1.f, 0.f};
 
   namespace detail
@@ -140,7 +143,8 @@ namespace edworld
     {"Physical", weather_physical},
     {"Clear", detail::weather_with({{weather_row_e::physics_intensity, 0.f}})},
     {"Overcast",
-     detail::weather_with({{weather_row_e::weather, 2.f}, {weather_row_e::physics_intensity, 2.f}, {weather_row_e::cyclones, 0.f}})},
+     detail::weather_with(
+       {{weather_row_e::weather, 2.f}, {weather_row_e::physics_intensity, 2.f}, {weather_row_e::cyclones, 0.f}, {weather_row_e::storm, 0.5f}})},
     {"Storm",
      detail::weather_with({{weather_row_e::weather, 2.f},
                            {weather_row_e::physics_intensity, 2.f},
@@ -148,16 +152,19 @@ namespace edworld
                            {weather_row_e::haze, 0.15f},
                            {weather_row_e::precipitation, 3.f},
                            {weather_row_e::fog, 0.3f},
-                           {weather_row_e::lightning, 1.f}})},
+                           {weather_row_e::lightning, 1.f},
+                           {weather_row_e::storm, 1.f}})},
     // W2: a still, foggy day: the fog thick and low, the clouds as the physics gives them
     {"Fog", detail::weather_with({{weather_row_e::fog, 0.7f}, {weather_row_e::fog_height, 150.f}})},
-    // W3: rain under a dense deck with storms, lightning everywhere under it, often
+    // W3: rain under a dense deck with storms, lightning everywhere under it, often; W4: the storm deck, the fog down to
+    // 0.1 (the deck and the rain, not fog)
     {"Thunderstorm",
      detail::weather_with({{weather_row_e::physics_intensity, 2.f},
                            {weather_row_e::cyclones, 1.f},
                            {weather_row_e::precipitation, 3.f},
-                           {weather_row_e::fog, 0.3f},
-                           {weather_row_e::lightning, 3.f}})},
+                           {weather_row_e::fog, 0.1f},
+                           {weather_row_e::lightning, 3.f},
+                           {weather_row_e::storm, 1.f}})},
     // W3: a dry, thin sky and the dust driven low over the ground
     {"Dust storm", detail::weather_with({{weather_row_e::physics_intensity, 0.5f}, {weather_row_e::dust, 0.8f}})},
   }};

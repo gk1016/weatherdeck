@@ -205,10 +205,13 @@ closes it again. It changes the weather at once, without a new start of the game
 
 - **Up/Down** pick a line; **Left/Right** change it, **Shift** with them in larger steps; a switch flips.
 - **Preset**: Left/Right pick one, **Enter** applies it. `Physical` is edworld's defaults, `Clear` no clouds of the
-  kinds (`clouds_physics_intensity 0`), `Overcast` the weather and the clouds strong without storms, `Storm` the same
-  with storms, more haze, rain, a light fog and lightning in the storms, `Fog` a thick, low fog, `Thunderstorm` a dense
-  deck with storms, rain, a light fog and frequent lightning, `Dust storm` thin clouds and dust driven low over the
-  ground. The line says `Custom` when the values are no preset's. A preset sets only the menu's lines.
+  kinds (`clouds_physics_intensity 0`), `Overcast` the weather and the clouds strong without storms and half the storm
+  deck, `Storm` the same with storms, the storm deck, more haze, rain, a light fog and lightning in the storms, `Fog` a
+  thick, low fog, `Thunderstorm` the storm deck with storms, rain, a little fog (0.1) and frequent lightning, `Dust
+  storm` thin clouds and dust driven low over the ground. The line names the preset in use, or says `Custom` when the
+  values are no preset's. A preset sets only the menu's lines.
+- **Storm deck** `storm` (W4), directly under the Preset line: 0 the clouds as the atmosphere gives them, 1 a dense,
+  dark-based deck low over the ground on any planet, between a blend (0.05 a step, Shift 0.2).
 - The lines below are the settings read while the game runs, each by a name with its ini key small beside it:
   Clouds `clouds_physics_intensity`, Weather `clouds_weather`, Storms `clouds_cyclones`, Haze `clouds_haze`, Tint
   `clouds_tint`, Lump sizes `clouds_size_var`, By atmosphere `clouds_by_kind`, Lumps by layer `clouds_lumps_by_layer`,
@@ -216,20 +219,23 @@ closes it again. It changes the weather at once, without a new start of the game
   `snow`, Snow amount `snow_gain`, Precipitation `precipitation`, Precip. amount `precipitation_gain`, Fog `fog`, Fog
   height `fog_height_m` (10 m a step, Shift 100 m), Lightning `lightning`, Lightning strength `lightning_gain`, Dust
   `dust` ([settings.md](settings.md)), each with its value and its range; a value changed since the menu opened is
-  yellow. Precipitation shows its name (Physical, None, Snow, Rain), and so does Lightning (None, Storms, Thick cloud,
-  Frequent). In a picture too low for every line the lines scroll with the one picked, `^ n more` and `v n more` saying
+  yellow, and a value that is not the `Physical` preset's has a `*` after it (W4). Precipitation shows its name
+  (Physical, None, Snow, Rain), and so does Lightning (None, Storms, Thick cloud, Frequent). The menu's box is opaque
+  (W4: it no longer flickers where the game draws its HUD more than once a frame). In a picture too low for every line the lines scroll with the one picked, `^ n more` and `v n more` saying
   what is hidden; the keys' help stays at the bottom. **Enter** flips a switch's line.
 
 ### Overrides (not physical)
 
-`precipitation`, `precipitation_gain`, `fog`, `fog_height_m`, `lightning`, `lightning_gain` and `dust` put weather on a
+`storm`, `precipitation`, `precipitation_gain`, `fog`, `fog_height_m`, `lightning`, `lightning_gain` and `dust` put weather on a
 planet by your choice, not by its physics: these atmospheres are too cold for any liquid to fall, so rain on them is an
 override, and so is snow on a kind that has none of its own, lightning in their clouds and a dust storm. With
-`precipitation` on Physical, `fog` and `dust` at 0 and `lightning` None (the defaults, the `Physical` preset) the
-picture is exactly as without them. Snow and rain fall where the physical snow would (on foot outdoors or in a craft
-in the air, under the clouds, by day); the fog and the dust lie near the ground only, never seen from orbit; lightning
-flashes inside the clouds, by night as by day, from the ground and from orbit (no sound, no light on the ground or the
-ships). They are drawn on any planet the clouds are drawn for, also with `clouds_by_kind` 0.
+`storm`, `fog` and `dust` at 0, `precipitation` on Physical and `lightning` None (the defaults, the `Physical` preset)
+the picture is exactly as without them. The storm deck makes any planet's clouds a dark-based overcast from about
+1.75 km up. Snow and rain fall where the physical snow would (on foot outdoors or in a craft in the air, under the
+clouds, by day); rain's streaks show from a cockpit and, under the layer, rain shafts hang from its floor in the
+distance; the fog and the dust lie near the ground only, never seen from orbit; lightning flashes inside the clouds,
+by night as by day (by day at least four times as bright as the lit cloud), lifts the whole deck for a moment, and
+its first strike draws a bolt to the ground (no sound, no light on the ground or the ships). They are drawn on any planet the clouds are drawn for, also with `clouds_by_kind` 0.
 [clouds.md](clouds.md#overrides-not-physical) has the details.
 - **Backspace** puts the line back to its value when the menu opened; on the Preset line, every line.
 
