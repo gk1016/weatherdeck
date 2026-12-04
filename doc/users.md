@@ -201,7 +201,14 @@ strong one now: `aurora_activity = 7` and `aurora_field = 1` (test settings, [se
 ## Weather menu
 
 `F10` (`menu_key` in the ini) opens a menu over the picture, on the left of the part where the game lays its HUD, and
-closes it again. It changes the weather at once, without a new start of the game:
+closes it again. It changes the weather at once, without a new start of the game.
+
+Under its title one line says what WEATHERDECK found: `Atmosphere: SulphurDioxide · radius 2892 km · clouds: volume ·
+thin haze`. The atmosphere's kind as read off the game, its planet's radius, which clouds were drawn for the picture
+in the last 2 s (`volume`: the clouds with depth; `flat`: the flat layer, `clouds_volume = 0` or the volume could not be
+made; `none`: no clouds drawn, e.g. far from a planet or `clouds = 0`) and the kind's class by how opaque its clouds are:
+`thin haze` (SulphurDioxide, Argon, Neon, Helium, Ammonia: a haze, never the thick showcase clouds), `cloud` or `dense
+cloud` (Water, Methane, Oxygen and the rich kinds); `not classified yet` before the kind is read. The lines:
 
 - **Up/Down** pick a line; **Left/Right** change it, **Shift** with them in larger steps; a switch flips.
 - **Preset**: Left/Right pick one, **Enter** applies it. `Physical` is edworld's defaults, `Clear` no clouds of the
@@ -221,7 +228,10 @@ closes it again. It changes the weather at once, without a new start of the game
   `dust` ([settings.md](settings.md)), each with its value and its range; a value changed since the menu opened is
   yellow, and a value that is not the `Physical` preset's has a `*` after it (W4). Precipitation shows its name
   (Physical, None, Snow, Rain), and so does Lightning (None, Storms, Thick cloud, Frequent). The menu's box is opaque
-  (W4: it no longer flickers where the game draws its HUD more than once a frame). In a picture too low for every line the lines scroll with the one picked, `^ n more` and `v n more` saying
+  (W4), and while it is open it is drawn again after each of the game's later draws to the screen in a frame (W5), so
+  whatever the game draws there afterwards does not cover it. While it is open the log has a `menu draw 5s:` line every
+  5 s (the frames, the game's draws to the screen and the menu's draws per frame); if the menu still flickers, that line
+  is what to send. In a picture too low for every line the lines scroll with the one picked, `^ n more` and `v n more` saying
   what is hidden; the keys' help stays at the bottom. **Enter** flips a switch's line.
 
 ### Overrides (not physical)

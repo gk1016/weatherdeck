@@ -92,6 +92,46 @@ ini by `save_live_settings` (`src/ini_save.h`, a temporary file then `MoveFileEx
 read it, the save marks its own write seen (`ini_watch.mark_seen`), so the watch does not read the change back a second
 later and put back a value the player is still changing; a file the player changed meanwhile is read as before.
 
+## Weather menu redraw and flicker (W5)
+
+`claude/plans/2026-12-04-w5-flicker-name-rain.md`, 2026-12-04. The label and the menu are drawn at `build_info_after`'s
+once-a-frame point: the first draw to the back buffer after draws to other targets (non-indexed draws only, `Draw` and
+`DrawInstanced`). Whatever is drawn to the back buffer after that point lands on top of the menu. W4 made the box opaque;
+it still flickered, so W5 measures and redraws:
+
+- **Measured.** While the menu is open, every game draw to the swap chain's back buffer is counted per frame (the menu's
+  own frame count): `Draw`/`DrawInstanced` in `build_info_after`, `DrawIndexed`/`DrawIndexedInstanced` and the two
+  indirect draws in `menu_after_draw` (`src/panel_patch.cc`, called by `guarded_menu_after` in `src/hooks.cc`, which
+  returns at once while the menu is closed). Every 5 s:
+  `menu draw 5s: frames N, back-buffer draws per frame min/median/max a/b/c, menu draws per frame min/median/max d/e/f,
+  frames with 0 menu draws K, game draws to the back buffer after the menu's last draw: frames J`
+  (`src/menu_draw_count.h`).
+- **Redrawn.** The menu is built once a frame into ImGui's foreground list (rendered after the label's background list,
+  as before in one list); after the render its buffers are swapped into a kept `ImDrawList` and that draw data is
+  rendered again after each later game draw to the back buffer (both paths above), the box being opaque. The label keeps
+  its gate. Cost of one redraw (`render_test --bench`, AMD 8060S): GPU 0.42 ms at 7680x2160, 0.06 ms at 1920x1080, CPU
+  0.02 ms plus the state save and restore; the frame's cost is that times the back-buffer draws after the label's point
+  (the line's median minus one). Menu closed: one call returning false per indexed or indirect draw.
+- **Reading the line.** K > 0: frames where the label's point did not draw (its 4 ms throttle, or `create()`
+  failing). J > 0 with this redraw: frames where a game draw to the back buffer was not followed by a redraw (no kept
+  draw data yet, or a back buffer of another size than the frame's); every hooked draw kind redraws otherwise. J cannot
+  see ED-UP: a plugin below edworld in the chain issues its own draws to the real d3d11, past these hooks. **So the
+  residue to look for is a flicker with J = 0 in the `menu draw 5s:` lines of that flight**: drawing edworld does not see
+  (ED-UP or another plugin below it, a `ClearRenderTargetView`, a copy or a compute pass onto the back buffer, the swap
+  chain's own composition). Closing it would need a Present hook, which the W1 decision rules out.
+
+## Our name and version (W5)
+
+The corner reads `WEATHERDECK <version>` and the log's first line `WEATHERDECK <version> (edworld <git describe on
+upstream's v tags>), read-only d3d11 observer` (`edworld_eht` in the other build), from `cmake/weatherdeck_version.cmake`
+(`gen/weatherdeck_version.h`, made at each build): the version is the `VERSION` file at the root, plus the short commit
+unless HEAD carries the tag `weatherdeck-v<VERSION>` on a clean tree, plus `-dirty` only when tracked files differ from
+HEAD by more than line ends (`git diff HEAD --ignore-cr-at-eol`). Our tags are `weatherdeck-v*`, not `v*`: upstream's
+describe, edplugin_common's `version.cmake` and the dll's version resource (`EDWORLD_VERSION`, unchanged) stay on
+upstream's tags. Checked 2026-12-04 with `core.autocrlf=false` forced on a CRLF checkout and one file's stat dirtied:
+edplugin_common's step said `v1.3.0-beta.1-84d3eb1-dirty`, ours `0.1.0-84d3eb1`. The dll, ini and log keep upstream's
+names (`edworld.dll`, `edworld.ini`, `edworld.log`): edloader's list and upstream merges depend on them.
+
 ## Build host
 
 Decided 2026-12-03: native Windows on the EVO-X2 (runner `x2-win-compile`), not upstream's Linux cross build. The
