@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace edworld
@@ -28,6 +29,10 @@ namespace edworld
     aurora_flicker,
     snow,
     snow_gain,
+    precipitation,
+    precipitation_gain,
+    fog,
+    fog_height,
     count
     };
 
@@ -60,7 +65,23 @@ namespace edworld
     {"aurora_flicker", true, 0.f, 1.f, 1u, 1u},
     {"snow", true, 0.f, 1.f, 1u, 1u},
     {"snow_gain", false, 0.f, 4.f, 10u, 5u},
+    {"precipitation", false, 0.f, 3.f, 1u, 1u},
+    {"precipitation_gain", false, 0.f, 3.f, 10u, 5u},
+    {"fog", false, 0.f, 1.f, 20u, 4u},
+    {"fog_height_m", false, 10.f, 5000.f, 1u, 100u},
   }};
+
+  ///\brief the names a row's whole values show instead of the number (0, 1, 2, ...), none for most rows: precipitation's
+  /// Physical, None, Snow, Rain (src/precipitation.h)
+  inline constexpr std::array<std::string_view, 4> weather_precipitation_names{"Physical", "None", "Snow", "Rain"};
+
+  [[nodiscard]]
+  constexpr auto weather_row_names(weather_row_e row) noexcept -> std::span<std::string_view const>
+    {
+    if(row == weather_row_e::precipitation)
+      return weather_precipitation_names;
+    return {};
+    }
 
   [[nodiscard]]
   constexpr auto weather_row(weather_row_e row) noexcept -> weather_row_t const &
@@ -78,7 +99,8 @@ namespace edworld
     };
 
   ///\brief the table's defaults (runtime.h settings_t), the rows' order
-  inline constexpr weather_values_t weather_physical{1.f, 1.f, 1.f, 0.05f, 1.f, 0.25f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+  inline constexpr weather_values_t weather_physical{1.f, 1.f, 1.f, 0.05f, 1.f, 0.25f, 1.f, 1.f, 1.f, 1.f, 1.f,
+                                                     1.f, 1.f, 1.f, 0.f, 1.f, 0.f, 300.f};
 
   namespace detail
     {
@@ -101,15 +123,20 @@ namespace edworld
     }  // namespace detail
 
   ///\brief the presets, Physical first; the rows a preset does not name keep the table's defaults
-  inline constexpr std::array<weather_preset_t, 4> weather_presets{{
+  inline constexpr std::array<weather_preset_t, 5> weather_presets{{
     {"Physical", weather_physical},
     {"Clear", detail::weather_with({{weather_row_e::physics_intensity, 0.f}})},
     {"Overcast",
      detail::weather_with({{weather_row_e::weather, 2.f}, {weather_row_e::physics_intensity, 2.f}, {weather_row_e::cyclones, 0.f}})},
     {"Storm",
-     detail::weather_with(
-       {{weather_row_e::weather, 2.f}, {weather_row_e::physics_intensity, 2.f}, {weather_row_e::cyclones, 1.f}, {weather_row_e::haze, 0.15f}}
-     )},
+     detail::weather_with({{weather_row_e::weather, 2.f},
+                           {weather_row_e::physics_intensity, 2.f},
+                           {weather_row_e::cyclones, 1.f},
+                           {weather_row_e::haze, 0.15f},
+                           {weather_row_e::precipitation, 3.f},
+                           {weather_row_e::fog, 0.3f}})},
+    // W2: a still, foggy day: the fog thick and low, the clouds as the physics gives them
+    {"Fog", detail::weather_with({{weather_row_e::fog, 0.7f}, {weather_row_e::fog_height, 150.f}})},
   }};
 
   ///\brief the name the menu shows when the values are no preset's
@@ -179,6 +206,11 @@ namespace edworld
 
   static_assert(weather_preset_of(weather_physical) == 0u);
   static_assert(weather_preset_name(weather_presets[3].values) == "Storm");
+  static_assert(weather_preset_name(weather_presets[4].values) == "Fog");
+  static_assert(weather_step(weather_row_e::precipitation, 0.f, 1, false) == 1.f);
+  static_assert(weather_step(weather_row_e::precipitation, 3.f, 1, true) == 3.f);
+  static_assert(weather_step(weather_row_e::fog_height, 300.f, 1, true) == 400.f);
+  static_assert(weather_step(weather_row_e::fog_height, 10.f, -1, false) == 10.f);
   static_assert(weather_step(weather_row_e::physics_intensity, 1.f, 1, false) == 11.f / 10.f);
   static_assert(weather_step(weather_row_e::physics_intensity, 1.f, -1, true) == 5.f / 10.f);
   static_assert(weather_step(weather_row_e::physics_intensity, 0.f, -1, false) == 0.f);

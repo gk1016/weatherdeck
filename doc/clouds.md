@@ -253,3 +253,28 @@ second, so a fast flight does not jump; a new reference every 10 km, or when the
 crystal; their fall and the wind's drift are summed in double precision, so they keep their millimetres after hours). The star
 lights them, brighter as you look towards it, as ice glints; at night there are none to see. The ground and buildings
 hide those behind them. `snow_gain` scales how many.
+
+## Overrides (not physical)
+
+Everything above follows the physics of the atmosphere's kind. Two settings (W2, 2026-12-03) put weather there by the
+player's choice instead; with their defaults nothing changes.
+
+**`precipitation`**: `0` physical (the snow above, byte for byte as before), `1` nothing falls, `2` snow and `3` rain
+on any planet whose kind is known. Rain cannot fall on these planets: every landable atmosphere lies below its gas'
+triple point, so a gas that condenses makes crystals, never liquid. Rain here is a deliberate, labelled override.
+Both overrides use the snow's machinery: the same cells, reach (1.5 to 30 m), gating (on foot outdoors or in a craft
+in the air, under the clouds' overcast, none at night, none behind the ground) and haze. As much falls as the most
+snow under a full cloud, times `precipitation_gain`, none in a clear sky. A kind that snows keeps its own air for the
+fall speed; any other takes its typical planet's gas and cold at an assumed 0.1 atm. Rain is drawn as thin translucent
+streaks along each drop's way against you, as long as that way over 0.04 s (a cell at the most), 1 to 3 mm across, lit
+by the star in the clouds' colour like the crystals but without their flash. A drop falls about 6.5 m/s in the Earth's
+air and, as the snow, with the square root of the gravity over the air's density, held to 1..40 m/s.
+
+**`fog`** (0..1) and **`fog_height_m`** (10..5000, 300 by default): a ground fog on any planet whose kind is known,
+thick at the ground (`1`: 1 km to see) and e times thinner each `fog_height_m` up, over the ground under you (on foot,
+or `Status.json`'s altitude over the ground in a craft; else the planet's mean radius). It lies over the way to the
+ground or the ship the scene's depth gives, so they fade with distance, in the colour of the kind's clouds and the
+star's light, dark at night. It is drawn near the ground only, over the same heights where the clouds go from near to
+far (`clouds_near_from` .. `clouds_near_to`), never from orbit.
+
+The weather menu's `Storm` preset sets rain and a fog of 0.3; `Fog` a thick, low fog (0.7, 150 m).

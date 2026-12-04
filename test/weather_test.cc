@@ -2,15 +2,20 @@
 // (src/weather_presets.h), menu_key's names (src/weather_menu.h), a value written back into the ini's text
 // (src/ini_save.h) and into the file through src/settings_log.cc, as the game's start makes it.
 // Usage: weather_test.exe <scratch dir>; exit 0 when all checks pass. Writes nothing outside the scratch dir.
+#include "clouds_values.h"
 #include "imgui_config.h"
 #include "ini_save.h"
+#include "precipitation.h"
 #include "runtime.h"
 #include "weather_menu.h"
 #include "weather_menu_draw.h"
 #include "weather_presets.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <format>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -61,6 +66,14 @@ namespace
             and value(3, weather_row_e::physics_intensity) == 2.f and value(3, weather_row_e::cyclones) == 1.f
             and value(3, weather_row_e::haze) > weather_physical[static_cast<std::size_t>(weather_row_e::haze)],
           "presets: Storm has weather 2, intensity 2, cyclones 1, the haze up");
+    check(value(3, weather_row_e::precipitation) == 3.f and value(3, weather_row_e::fog) == 0.3f
+            and value(3, weather_row_e::precipitation_gain) == 1.f and value(3, weather_row_e::fog_height) == 300.f,
+          "presets: Storm rains (precipitation 3) with fog 0.3 (W2)");
+    check(weather_presets.size() == 5u and weather_presets[4].name == "Fog" and value(4, weather_row_e::fog) > 0.f
+            and value(4, weather_row_e::precipitation) == 0.f,
+          "presets: Fog, a new preset with the fog on and nothing falling (W2)");
+    check(value(0, weather_row_e::precipitation) == 0.f and value(0, weather_row_e::fog) == 0.f,
+          "presets: Physical: precipitation physical, no fog (W2)");
     bool distinct{true};
     for(std::size_t p{}; p != weather_presets.size(); ++p)
       distinct = distinct and weather_preset_of(weather_presets[p].values) == p;
@@ -516,6 +529,40 @@ namespace
       added = added and found;
       }
     check(added, "rows: clouds_by_kind, clouds_lumps_by_layer, aurora_dance, aurora_flicker are menu lines");
+    // W2: the four rows of the overrides, precipitation shown by its names
+    bool w2{true};
+    for(std::string_view const key: {"precipitation"sv, "precipitation_gain"sv, "fog"sv, "fog_height_m"sv})
+      {
+      bool found{};
+      for(std::size_t i{}; i != weather_row_count; ++i)
+        found = found or (weather_rows[i].key == key and closed_preset.lines[i + 1u].label == key);
+      w2 = w2 and found;
+      }
+    check(w2, "rows: precipitation, precipitation_gain, fog, fog_height_m are menu lines (W2)");
+    constexpr std::size_t precipitation_line{1u + static_cast<std::size_t>(weather_row_e::precipitation)};
+    bool named{true};
+    for(float const v: {0.f, 1.f, 2.f, 3.f, 7.f, -1.f})
+      {
+      weather_values_t shown{weather_physical};
+      shown[static_cast<std::size_t>(weather_row_e::precipitation)] = v;
+      std::string_view const text{make_menu_view(shown, weather_physical, 0u, 0u, "F10", ranges).lines[precipitation_line].value.data()};
+      std::string_view const want{v >= 3.f ? "Rain" : v >= 2.f ? "Snow" : v >= 1.f ? "None" : "Physical"};
+      named = named and text == want;
+      }
+    check(named, "view: precipitation shown as Physical, None, Snow, Rain (out of range held to them)");
+    settings_t w2_settings{};
+    bool round{true};
+    for(float const v: {0.f, 1.f, 2.f, 3.f})
+      {
+      weather_set(w2_settings, weather_row_e::precipitation, v);
+      round = round and w2_settings.precipitation == static_cast<std::uint32_t>(v)
+              and weather_value(w2_settings, weather_row_e::precipitation) == v;
+      }
+    weather_set(w2_settings, weather_row_e::fog, 0.45f);
+    weather_set(w2_settings, weather_row_e::fog_height, 1200.f);
+    weather_set(w2_settings, weather_row_e::precipitation_gain, 2.5f);
+    check(round and w2_settings.fog == 0.45f and w2_settings.fog_height_m == 1200.f and w2_settings.precipitation_gain == 2.5f,
+          "rows: the W2 rows set and read their settings");
     menu_view_t const picking{make_menu_view(weather_physical, weather_physical, 0u, 3u, "F10", ranges)};
     check(std::string_view{picking.lines[0].value.data()} == "< Storm >" and menu_line_range(picking, 0u) == "Enter applies it (now Physical)",
           "view: on the preset's line the preset picked, Enter to apply it");
@@ -523,6 +570,80 @@ namespace
     check(menu_line_range(copied, 0u) == "Enter applies it (now Physical)"
             and menu_line_range(copied, 0u).data() == copied.preset_note.data(),
           "view: a copy of the view shows its own note");
+    }
+
+  ///\brief W2 criterion 1: precipitation 0 gives the snow's values exactly as before W2 (hooks.cc atmo_snow_values as it
+  /// was at 57b674a, written out here), for every kind; 1 nothing; 2 snow and 3 rain on any known kind
+  auto precipitation() -> void
+    {
+    struct before_t
+      {
+      bool drawn;
+      float v0, v1, v2;
+      };
+    // upstream's: nothing without `snow`; snow_of's amounts times snow_most and the gain, the fall by gravity and its air
+    auto const before{[](atmosphere_kind_e kind, bool cold, bool snow, float gain, double gravity) -> before_t
+                        {
+                          if(not snow)
+                            return {};
+                          snow_t const s{snow_of(kind, cold)};
+                          if(s.under_clouds <= 0.f)
+                            return {};
+                          float const g{std::max(gain, 0.f)};
+                          return {true, s.under_clouds * snow_most * g, s.clear * snow_most * g, snow_fall_speed(gravity, s.air_density)};
+                        }};
+    bool same{true}, none{true}, snow_any{true}, rain_any{true}, unknown_none{true};
+    int compared{};
+    for(int k{}; k <= static_cast<int>(atmosphere_kind_e::water); ++k)
+      {
+      auto const kind{static_cast<atmosphere_kind_e>(k)};
+      for(bool const cold: {false, true})
+        for(bool const snow: {false, true})
+          for(float const gain: {0.f, 1.f, 2.5f, -1.f})
+            for(double const gravity: {0.06, 0.13, 1.0, 2.9})
+              {
+              before_t const b{before(kind, cold, snow, gain, gravity)};
+              precipitation_values_t const now{precipitation_values(precipitation_of(kind, cold, 0u, snow, gain, 2.f), gravity)};
+              // every byte the cbuffer gets: values 112..114 and the streak (128, 0 before W2)
+              bool const equal{b.drawn == now.drawn and std::memcmp(&b.v0, &now.under, sizeof(float)) == 0
+                               and std::memcmp(&b.v1, &now.clear, sizeof(float)) == 0 and std::memcmp(&b.v2, &now.fall, sizeof(float)) == 0
+                               and now.streak == 0.f};
+              if(not equal)
+                std::printf("      kind %d cold %d snow %d gain %g gravity %g: before %d %g %g %g, now %d %g %g %g\n", k, cold, snow,
+                            static_cast<double>(gain), gravity, b.drawn, static_cast<double>(b.v0), static_cast<double>(b.v1),
+                            static_cast<double>(b.v2), now.drawn, static_cast<double>(now.under), static_cast<double>(now.clear),
+                            static_cast<double>(now.fall));
+              same = same and equal;
+              ++compared;
+              none = none and not precipitation_values(precipitation_of(kind, cold, 1u, snow, gain, 1.f), gravity).drawn;
+              precipitation_values_t const s{precipitation_values(precipitation_of(kind, cold, 2u, snow, gain, 1.f), gravity)};
+              precipitation_values_t const r{precipitation_values(precipitation_of(kind, cold, 3u, snow, gain, 1.f), gravity)};
+              if(kind == atmosphere_kind_e::unknown)
+                unknown_none = unknown_none and not s.drawn and not r.drawn;
+              else
+                {
+                snow_any = snow_any and s.drawn and s.streak == 0.f and s.under == snow_most and s.clear == 0.f;
+                rain_any = rain_any and r.drawn and r.streak == 1.f and r.under == snow_most and r.fall > s.fall;
+                }
+              }
+      }
+    check(same and compared == 16 * 2 * 2 * 4 * 4,
+          std::format("precipitation: 0 gives every kind's snow values as before W2, byte for byte ({} cases)", compared));
+    check(none, "precipitation: 1 gives nothing on any kind");
+    check(snow_any, "precipitation: 2 snows on every known kind, `snow` on or off, crystals");
+    check(rain_any, "precipitation: 3 rains on every known kind, as streaks, falling faster than its snow");
+    check(unknown_none, "precipitation: 2 and 3 give nothing where the kind is not known");
+    check(precipitation_values(precipitation_of(atmosphere_kind_e::water, false, 9u, false, 1.f, 1.f), 1.0).streak == 1.f,
+          "precipitation: a value over 3 as 3");
+    check(precipitation_values(precipitation_of(atmosphere_kind_e::water, false, 3u, false, 1.f, 2.f), 1.0).under == 2.f * snow_most,
+          "precipitation: precipitation_gain scales an override");
+    check(close_to(rain_fall_speed(1.0, 1.2), 6.5f) and rain_fall_speed(0.13, 0.00206) == 40.f,
+          "precipitation: rain 6.5 m/s in the Earth's air, held to 40 m/s in a thin one");
+    settings_t s{};
+    s.precipitation = 7u;
+    s.precipitation_gain = 5.f;
+    clouds_settings_held(s);
+    check(s.precipitation == 3u and s.precipitation_gain == 3.f, "precipitation: held to 0..3 and its gain to 0..3");
     }
 
   auto keys() -> void
@@ -551,6 +672,7 @@ auto main(int argc, char ** argv) -> int
     }
   std::printf("weather_test: scratch %s\n", argv[1]);
   presets();
+  precipitation();
   keys();
   rows();
   steps();

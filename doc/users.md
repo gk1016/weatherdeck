@@ -206,12 +206,23 @@ closes it again. It changes the weather at once, without a new start of the game
 - **Up/Down** pick a line; **Left/Right** change it, **Shift** with them in larger steps; a switch flips.
 - **Preset**: Left/Right pick one, **Enter** applies it. `Physical` is edworld's defaults, `Clear` no clouds of the
   kinds (`clouds_physics_intensity 0`), `Overcast` the weather and the clouds strong without storms, `Storm` the same
-  with storms and more haze. The line says `Custom` when the values are no preset's. A preset sets only the menu's
-  lines.
+  with storms, more haze, rain and a light fog, `Fog` a thick, low fog. The line says `Custom` when the values are no
+  preset's. A preset sets only the menu's lines.
 - The lines below are the settings read while the game runs: `clouds_physics_intensity`, `clouds_weather`,
   `clouds_cyclones`, `clouds_haze`, `clouds_tint`, `clouds_size_var`, `clouds_by_kind`, `clouds_lumps_by_layer`,
-  `aurora`, `aurora_gain`, `aurora_dance`, `aurora_flicker`, `snow`, `snow_gain` ([settings.md](settings.md)), each with its value and its range; a value changed since the menu opened is yellow.
+  `aurora`, `aurora_gain`, `aurora_dance`, `aurora_flicker`, `snow`, `snow_gain`, `precipitation`,
+  `precipitation_gain`, `fog`, `fog_height_m` ([settings.md](settings.md)), each with its value and its range; a value
+  changed since the menu opened is yellow. `precipitation` shows its name: Physical, None, Snow, Rain.
   **Enter** flips a switch's line.
+
+### Overrides (not physical)
+
+`precipitation`, `precipitation_gain`, `fog` and `fog_height_m` put weather on a planet by your choice, not by its
+physics: these atmospheres are too cold for any liquid to fall, so rain on them is an override, and so is snow on a
+kind that has none of its own. With `precipitation` on Physical and `fog` at 0 (the defaults, the `Physical` preset)
+the picture is exactly as without them. Snow and rain fall where the physical snow would (on foot outdoors or in a
+craft in the air, under the clouds, by day); the fog lies near the ground only, never seen from orbit.
+[clouds.md](clouds.md#overrides-not-physical) has the details.
 - **Backspace** puts the line back to its value when the menu opened; on the Preset line, every line.
 
 Each change is in the log (`menu: clouds_weather 2`) and written to the ini: the setting's line (commented or not)

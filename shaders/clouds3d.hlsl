@@ -108,6 +108,14 @@ cbuffer clouds : register(b4)
   float cloud_weather_fade;
   float cloud_noise_shift;  // the steps' start moved each frame (clouds_noise_time), 0..1
   float cloud_spare;
+  // W2 (src/precipitation.h, overrides, not physics): what falls drawn as crystals (0) or as rain's streaks (1), then the
+  // ground fog: how thick (0 = none, 1 = 1 km to see), its height (e times thinner each fog_height_m up) and how high the
+  // eye stands over the ground (Status.json; under 0: not known, the planet's mean radius taken for the ground). 132
+  // floats in all: clouds_value_count, checked against this declaration by render_test
+  float precip_streak;
+  float fog_amount;
+  float fog_height_m;
+  float fog_eye_m;
   };
 
 Texture2D<float> scene_depth : register(t0);
@@ -929,6 +937,12 @@ static const float snow_albedo = 0.15f;
 static const float snow_see_m = 5000.f;  // how far one sees in the densest snow
 static const float snow_sky_m = 1500.f;  // the way of a ray that meets no ground
 static const float snow_haze_most = 0.5f; // the haze never hides more than this (a white wall at 6 c, 2026-11-17)
+// rain (W2, precip_streak 1; an override, not physics): the same cells, reach and gating, each drop a thin streak along
+// its way against the eye, as long as that way over rain_shutter_s (an eye's or a camera's blur; a cell at the most),
+// drops 1..3 mm across, translucent: rain_glass of a crystal's light, no flash, no plate
+static const float rain_shutter_s = 0.04f;
+static const float rain_drop_m = 0.001f;
+static const float rain_glass = 0.6f;
 
 float4 snow_along(ps_in input, float3 ray, float3 centre)
   {
@@ -1017,7 +1031,8 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
   // how a crystal moves against the eye: down with the fall, along with the wind, back from the eye's own way; a streak
   // of one frame's way, no longer than a cell (only the crystal of the cell a sample stands in is seen)
   float3 moving = -float3(drift.x + snow_v_east, drift.y + snow_v_north, snow_fall + snow_v_up);
-  float streak = min(length(moving) / 60.f, snow_cell);
+  bool rain = precip_streak > 0.5f;
+  float streak = min(length(moving) * (rain ? rain_shutter_s : 1.f / 60.f), snow_cell);
   moving = normalize(moving + float3(0.f, 0.f, -1e-4f));
   // a plate's own axes across the ray, for its hexagon
   float3 side = normalize(cross(dir, abs(dir.z) < 0.99f ? float3(0.f, 0.f, 1.f) : float3(1.f, 0.f, 0.f)));
@@ -1045,7 +1060,7 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
     float along = dot(crystal - shift, dir);
     if(along < snow_near || along > way)
       continue;
-    float own = 0.001f + 0.002f * hash(cell + 11.f);
+    float own = rain ? rain_drop_m * (0.5f + hash(cell + 11.f)) : 0.001f + 0.002f * hash(cell + 11.f);
     float pixel = pixel_angle * along;
     float size = max(own, pixel * 0.5f);
     float3 off = shift + dir * along - crystal;
@@ -1054,7 +1069,7 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
     float3 across = off - moving * on_way;
     float speck = exp(-2.f * dot(across, across) / (size * size)) * saturate(1.f - abs(on_way) / (streak * 0.5f + size));
     // near enough to show its shape: a soft hexagonal plate at its own turn
-    float shown = smoothstep(2.f, 4.f, own / pixel);
+    float shown = rain ? 0.f : smoothstep(2.f, 4.f, own / pixel);
     if(shown > 0.f)
       {
       float turn = 6.2831853f * hash(cell + 19.f);
@@ -1063,7 +1078,13 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
       float hexagon = max(q.x * 0.866f + q.y * 0.5f, q.y);
       speck = lerp(speck, 1.f - smoothstep(0.8f, 1.f, hexagon), shown);
       }
-    // as bright as it covers of the pixel; a face catching the star flashes, each crystal its own beat
+    // as bright as it covers of the pixel; a face catching the star flashes, each crystal its own beat. A drop's streak
+    // runs the pixel's length: it covers as its width does; translucent, no flash
+    if(rain)
+      {
+      glow += speck * saturate(own / size) * (0.3f + 0.7f * hash(cell + 13.f)) * (0.2f + 0.3f * toward) * rain_glass;
+      continue;
+      }
     float covers = saturate((own / size) * (own / size));
     float beat = 1.f + 4.f * hash(cell + 23.f);
     float flash = pow(saturate(sin(6.2831853f * (time * beat + hash(cell + 29.f)))), 40.f) * (0.5f + 4.f * pow(toward, 4.f));
@@ -1071,6 +1092,72 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
     }
   float3 colour = light * (snow_albedo * glow * 12.f + haze * (0.1f + 0.13f * toward));
   return float4(colour, haze);
+  }
+
+// the ground fog (W2, an override, not physics): thick at the ground and e times thinner each fog_height_m up, over the
+// ground under the eye (fog_eye_m below it; not known: the planet's mean radius). Along the ray to the scene (its depth
+// at t0: the ground and the ships fade with their distance), the ground's sphere or fog_reach_m, in fog_segments pieces
+// each taken as a straight rise in height (the planet's curve between them), each integrated exactly. Lit as the snow's
+// haze: the star's light in the colour of the kind's clouds, none at night (it then only hides). Near the ground only,
+// as the clouds' near steps (cloud_near_from .. cloud_near_to): none from orbit
+static const float fog_most_per_m = 0.003f;  // fog_amount 1: e^-3 in 1 km at the ground
+static const float fog_reach_m = 200000.f;
+static const int fog_segments = 8;
+
+float4 fog_along(ps_in input, float3 ray, float3 centre)
+  {
+  if(fog_amount <= 0.f)
+    return 0.f;
+  float planet = frame_rows[126].x;
+  float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  if(kind <= 0.f)
+    return 0.f;
+  float eye_r = length(centre);
+  float eye_height = eye_r / planet - 1.f;
+  float near_weight = cloud_mode >= 1.5f ? 0.f : cloud_mode >= 0.5f ? 1.f : 1.f - smoothstep(cloud_near_from, cloud_near_to, eye_height);
+  if(near_weight <= 0.f)
+    return 0.f;
+  float ground = fog_eye_m >= 0.f ? max(eye_r - fog_eye_m, 0.5f * planet) : planet;
+  // the way: to the scene (reversed depth: the scene where clip.z = scene clip.w, both linear in t), the ground's sphere
+  float way = fog_reach_m;
+  float4 clip_ray = frame_rows[270] * ray.x + frame_rows[271] * ray.y + frame_rows[272] * ray.z;
+  float scene = scene_depth.Load(int3(input.pos.xy * cloud_pixel, 0));
+  float slope = clip_ray.z - scene * clip_ray.w;
+  float at_eye = frame_rows[273].z - scene * frame_rows[273].w;
+  if(slope < 0.f && at_eye > 0.f)
+    way = min(way, at_eye / -slope);
+  float along = dot(ray, centre);
+  float3 aside = centre - ray * along;
+  float miss = dot(aside, aside);
+  if(miss < ground * ground)
+    {
+    float into = along - sqrt(ground * ground - miss);
+    if(into > 0.f)
+      way = min(way, into);
+    }
+  float height = max(fog_height_m, 1.f);
+  float optical = 0.f;
+  float t0 = 0.f;
+  float h0 = max(eye_r - ground, 0.f);
+  [unroll]
+  for(int i = 1; i <= fog_segments; ++i)
+    {
+    float f = (float)i / fog_segments;
+    float t1 = way * f * f;
+    float h1 = max(length(ray * t1 - centre) - ground, 0.f);
+    float rise = h1 - h0;
+    float mean = abs(rise) > 1e-3f * height ? height * (exp(-h0 / height) - exp(-h1 / height)) / rise : exp(-h0 / height);
+    optical += (t1 - t0) * mean;
+    t0 = t1;
+    h0 = h1;
+    }
+  float covered = (1.f - exp(-optical * fog_amount * fog_most_per_m)) * near_weight * kind;
+  float3 sun = -frame_rows[291].xyz;
+  float day = saturate(dot(-centre / eye_r, sun) * 4.f + 0.3f);
+  float toward = saturate(dot(ray, sun));
+  float3 tint = lerp(float3(1.f, 1.f, 1.f), float3(cloud_tint_r, cloud_tint_g, cloud_tint_b), kind);
+  float3 light = frame_rows[293].xyz * tint * day * frame_rows[90].y;
+  return float4(light * covered * (0.1f + 0.13f * toward), covered);
   }
 
 float4 ps_main(ps_in input) : SV_TARGET
@@ -1084,6 +1171,12 @@ float4 ps_main(ps_in input) : SV_TARGET
   float3 aurora = aurora_along(input, ray, centre, eye_under);
   // the aurora only gives light: from under the clouds it shows through their gaps, from over them it stands in front
   float4 result = clouds + float4(aurora * lerp(1.f, 1.f - clouds.a, eye_under), 0.f);
+  // the ground fog (W2) before them, from the eye on; none (0) leaves them as they were
+  if(fog_amount > 0.f)
+    {
+    float4 fog = fog_along(input, ray, centre);
+    result = fog + (1.f - fog.a) * result;
+    }
   // the snow and its haze stand before the clouds, near the eye
   float4 snow = snow_along(input, ray, centre);
   result = snow + (1.f - snow.a) * result;

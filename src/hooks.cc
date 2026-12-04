@@ -26,6 +26,7 @@
 #include "d3d11_enum_names.h"
 #include "own_draw.h"
 #include "runtime.h"
+#include "precipitation.h"
 #include "snow.h"
 #include "shader_catalog.h"
 
@@ -1481,28 +1482,34 @@ namespace edworld
     ///\brief the snow's values 112..123 (clouds3d.hlsl, src/snow.h): under a full cloud and in a clear sky (0 = none:
     /// snow off, no kind of snow, not on foot outdoors nor in a craft in the air), how fast the crystals fall, where the
     /// eye went east, north and up since a reference fix, then how fast it goes east, north and up, then the parts drawn
-    /// (snow_bench)
-    auto atmo_snow_values(settings_t const & live, float * v) noexcept -> void
+    /// (snow_bench). `streak` (value 128, W2): 1 when it falls as rain (precipitation 3), else 0
+    auto atmo_snow_values(settings_t const & live, float * v, float & streak) noexcept -> void
       {
       std::fill(v, v + 12, 0.f);
-      if(not live.snow)
+      streak = 0.f;
+      // precipitation 0 is upstream's snow (off with `snow`), 1 nothing; 2 and 3 the overrides (src/precipitation.h)
+      std::uint32_t const mode{std::min(live.precipitation, precipitation_most)};
+      if(mode == static_cast<std::uint32_t>(precipitation_e::none)
+         or (mode == static_cast<std::uint32_t>(precipitation_e::physical) and not live.snow))
         {
         snow_walk.have = false;
         return;
         }
       auto const kind{static_cast<atmosphere_kind_e>(atmo_kind.load(std::memory_order_relaxed))};
-      snow_t const snow{snow_of(kind, atmo_kind_cold.load(std::memory_order_relaxed))};
+      precipitation_t const falling{precipitation_of(kind, atmo_kind_cold.load(std::memory_order_relaxed), mode, live.snow != 0u,
+                                                     live.snow_gain, live.precipitation_gain)};
       flight_t const f{flight()};
       double const gravity{snow_gravity(snow_g, f.has_ground, f.gravity, f.planet_radius)};
-      if(snow.under_clouds <= 0.f or not snow_where(f.flags, f.flags2, f.has_ground, f.has_position))
+      precipitation_values_t const p{precipitation_values(falling, gravity)};
+      if(not p.drawn or not snow_where(f.flags, f.flags2, f.has_ground, f.has_position))
         {
         snow_walk.have = false;
         return;
         }
-      float const gain{std::max(live.snow_gain, 0.f)};
-      v[0] = snow.under_clouds * snow_most * gain;
-      v[1] = snow.clear * snow_most * gain;
-      v[2] = snow_fall_speed(gravity, snow.air_density);
+      v[0] = p.under;
+      v[1] = p.clear;
+      v[2] = p.fall;
+      streak = p.streak;
       // a clock finer than the tick's 16 ms: at 300 m/s a tick is 5 m of the eye's way
       double const now{std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count()};
       v[9] = snow_parts_all;
@@ -1544,6 +1551,19 @@ namespace edworld
       v[11] = static_cast<float>(drift[1]);
       if(f.has_ground)
         v[9] += 4.f;  // on foot: the shader drops its 5 km limit over the mean radius (C21)
+      }
+
+    ///\brief (W2) the eye's height over the ground under it for the ground fog, metres: on foot about a person's eye; in a
+    /// craft Status.json's altitude while it is measured from the ground (Flags bit 29 clear); else -1, not known (the
+    /// shader takes the planet's mean radius for the ground)
+    auto atmo_fog_eye_m() noexcept -> float
+      {
+      flight_t const f{flight()};
+      if(f.has_ground)
+        return 1.8f;
+      if(f.has_position and ((f.flags >> 29) & 1u) == 0u and f.altitude >= 0.0)
+        return static_cast<float>(f.altitude);
+      return -1.f;
       }
 
     ///\brief the day read off the turn of the planet of this radius, 0 = not known
@@ -5128,7 +5148,7 @@ namespace edworld
       ID3D11DepthStencilState * volume_depth_state{};
       ID3D11Buffer * volume_params{};
       // the volume's parameters, the wind's seconds among them, written again for each draw
-      float volume_values[128]{};
+      float volume_values[clouds_value_count]{};
       std::uint64_t draws_made{};  ///< the volume's draws, for clouds_noise_time 2 without edupscale's jitter
       ULONGLONG wind_start{};
       ID3D11Texture2D * depth_copy{};
@@ -5394,15 +5414,17 @@ namespace edworld
       // 19..32 (the game's fade, near and far, the debug colour, the planet's size on the screen, the steps' most, the
       // edge, the haze) and 33..42 (the atmosphere's kind) are written again for each draw, as they change while the game
       // runs, 43 the lumps' size, 44..85 the storms, 86..91 the lumps by the layer and the weather, 92..111 the aurora,
-      // 112..123 the snow, 124..127 the weather's R/L before the day was read and how far it has come in
-      float const values[128]{
+      // 112..123 the snow, 124..127 the weather's R/L before the day was read and how far it has come in, 128..131 the
+      // precipitation's streaks and the ground fog (W2)
+      float const values[clouds_value_count]{
         start_fields().clouds_bottom, start_fields().clouds_top, start_fields().clouds_cover, start_fields().clouds_light,
         clouds_steps_held(start_fields().clouds_steps), start_fields().clouds_density, start_fields().clouds_opacity, start_fields().clouds_top_gain,
         start_fields().clouds_min_light, start_fields().clouds_under_gain, start_fields().clouds_detail, start_fields().clouds_detail_size,
         start_fields().clouds_detail_range, start_fields().clouds_detail_edge, start_fields().clouds_detail_gap, 0.f,
         start_fields().clouds_wind_low / 3.6f, start_fields().clouds_wind_high / 3.6f, 1.f, 0.f,
         0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f
-      };  // the rest, 44..127, zero
+      };  // the rest, 44..131, zero
+      static_assert(sizeof values == sizeof clouds.volume_values and sizeof values == clouds_value_count * sizeof(float));
       std::memcpy(clouds.volume_values, values, sizeof values);
       clouds.wind_start = GetTickCount64();
       D3D11_BUFFER_DESC desc{};
@@ -5616,7 +5638,9 @@ namespace edworld
       now.port_width = game_port_count != 0u ? game_ports[0].Width : 0.f;
       std::uint32_t const noise_time{live.clouds_noise_time};
       now.noise_shift = noise_time == 0u ? 0.f : clouds_noise_shift(noise_time, edupscale_jitter_frame(), ++clouds.draws_made);
-      atmo_snow_values(live, now.snow.data());
+      atmo_snow_values(live, now.snow.data(), now.precip_streak);
+      if(live.fog > 0.f)
+        now.fog_eye_m = atmo_fog_eye_m();
       clouds_planet_t const planet{atmo_clouds_planet()};
       std::array<float, clouds_value_count> values{};
       atmo_report_changes(live, planet, clouds_values(start_fields(), live, planet, now, values));

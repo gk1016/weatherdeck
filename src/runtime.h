@@ -382,6 +382,16 @@ namespace edworld
     ///\brief (test) the snow's cost by its parts: 1 = every 10 s the next of all, none, the haze alone, the crystals
     /// alone, each logged as it starts, for the clouds' GPU time of those seconds; 0 = off
     std::uint32_t snow_bench{0};
+    ///\brief (W2, an override, not physics) what falls near the ground (src/precipitation.h): 0 = physical (the snow above,
+    /// as upstream draws it), 1 = nothing, 2 = snow and 3 = rain on any kind whose atmosphere is known, under its clouds
+    std::uint32_t precipitation{0};
+    ///\brief how much falls in an override (precipitation 2 or 3): 1 = as much as the most snow under a full cloud
+    float precipitation_gain{1.f};
+    ///\brief (W2, an override, not physics) a ground fog on any kind whose atmosphere is known, thinning with height:
+    /// 0 = none, 1 = 1 km to see at the ground; drawn near the ground only, as the clouds' near steps (clouds3d.hlsl)
+    float fog{0.f};
+    ///\brief how high it reaches: e times thinner each this many metres up
+    float fog_height_m{300.f};
     ///\brief how often, at most, they are read (milliseconds)
     std::uint32_t galmap_interval_ms{500};
     ///\brief the pad's text read (2026-10-24, src/pad_text_read.h): 1 = the tower's notice in that box gives the pad and

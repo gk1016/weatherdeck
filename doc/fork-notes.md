@@ -39,6 +39,13 @@ its hash, catch its draw, read what it has bound, draw ours, put the game's stat
    rows of the game's) are the game's own buffers passed through; `clouds` (b4) is ours (layer heights, cover,
    steps, wind, near/far, the kind's overrides). t0 scene depth, t2 blue noise; entry points `vs_main` and `ps_main`.
    Compiled at build time by the SDK's fxc into a header (upstream: under wine on Linux; ours: natively on Windows).
+   **W2 (2026-12-03) cbuffer change**: `clouds` (b4) grew from 128 to 132 floats (`clouds_value_count`,
+   `src/clouds_values.h`): 128 `precip_streak` (1 = rain's streaks), 129 `fog_amount`, 130 `fog_height_m`, 131
+   `fog_eye_m` (the eye over the ground from Status.json, under 0 not known). Still whole 16-byte rows; static_asserts
+   on the CPU side (`clouds_values.h`, `hooks.cc` beside the buffer's creation), and render_test reads the size
+   clouds3d.hlsl declares back from the shader's RDEF chunk. The flat layer (`clouds.hlsl`) and the aurora's code are
+   untouched; with `precipitation = 0` and `fog = 0` values 128 and 129 are 0, the shader skips the fog and the
+   streaks and draws as before (render_test's earlier pictures still match).
 
 Two builds of one source: `edworld` and `edworld_eht` (`EDWORLD_EHT` defined; adds the galaxy-map hook and the
 atmosphere-kind clouds).

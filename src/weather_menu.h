@@ -7,6 +7,7 @@
 #include "runtime.h"
 #include "weather_presets.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -180,6 +181,10 @@ namespace edworld
       case weather_row_e::aurora_flicker: return static_cast<float>(s.aurora_flicker);
       case weather_row_e::snow: return static_cast<float>(s.snow);
       case weather_row_e::snow_gain: return s.snow_gain;
+      case weather_row_e::precipitation: return static_cast<float>(s.precipitation);
+      case weather_row_e::precipitation_gain: return s.precipitation_gain;
+      case weather_row_e::fog: return s.fog;
+      case weather_row_e::fog_height: return s.fog_height_m;
       case weather_row_e::count: break;
       }
     return 0.f;
@@ -205,6 +210,11 @@ namespace edworld
       case weather_row_e::aurora_flicker: s.aurora_flicker = on; break;
       case weather_row_e::snow: s.snow = on; break;
       case weather_row_e::snow_gain: s.snow_gain = v; break;
+      // a whole number 0..3 (NaN and below 0 as 0)
+      case weather_row_e::precipitation: s.precipitation = v > 0.f ? static_cast<std::uint32_t>(std::min(v, 3.f) + 0.5f) : 0u; break;
+      case weather_row_e::precipitation_gain: s.precipitation_gain = v; break;
+      case weather_row_e::fog: s.fog = v; break;
+      case weather_row_e::fog_height: s.fog_height_m = v; break;
       case weather_row_e::count: break;
       }
     }

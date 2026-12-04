@@ -47,6 +47,21 @@ menu's `menu: <key> <value>` line for the value it then does not write, followed
 its value there kept, the menu's not written` and the `settings: read again` line with the file's value. Correct, but
 the first line alone reads as saved. Found 2026-12-03 in weather_test's log.
 
+**W2-1 (OBS)** Snow, and now rain, are drawn in the volume pass, so at half size whenever the clouds are
+(`ps_main` composites `snow_along`; `clouds_up.hlsl` lays the half target over the picture with a depth-aware tent).
+The W2 plan took snow to be drawn at full size; it is not, and never was. Rain's streaks therefore go through the same
+upscale: thin streaks may soften. render_test draws at full size only (its bench draws half size, no picture). Not
+seen in game. Found 2026-12-03 in the W2 wave by reading.
+
+**W2-2 (OBS)** The ground fog's ground is the eye's height over the ground from Status.json (on foot, or a craft's
+altitude measured from the ground); without one (altitude from the mean radius, Flags bit 29) the planet's mean
+radius stands in. Standing on terrain below the mean radius then puts the eye inside the fog's densest part, and a
+level ray keeps that density out to the scene depth. Also the fog is unlit at night (it only darkens). Found
+2026-12-03 in the W2 wave by reading; to judge in game.
+
+**W2-3 (LOW)** The menu's `fog_height_m` row steps 1 m (Shift: 100 m) over 10..5000: weather_row_t's steps are 1/`per`
+with a whole `per`, so no 10 m step without a new row field. Found 2026-12-03 in the W2 wave.
+
 ### CLOSED
 
 **W1-3 (MED)** tools/test.sh has no way to leave test_app out, so in a lane that forbids writes outside the checkout

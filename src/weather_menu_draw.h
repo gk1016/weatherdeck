@@ -48,7 +48,7 @@ namespace edworld
     return v.lines[i].range;
     }
 
-  inline constexpr std::string_view menu_preset_range{"Physical, Clear, Overcast, Storm"};
+  inline constexpr std::string_view menu_preset_range{"Physical, Clear, Overcast, Storm, Fog"};
   inline constexpr std::string_view menu_hint_rows{"Up/Down: row   Left/Right: change (Shift: more)"};
   inline constexpr std::string_view menu_hint_keys{"Enter: preset, switch   Backspace: as at opening"};
 
@@ -77,8 +77,12 @@ namespace edworld
       {
       menu_line_t & line{v.lines[i + 1u]};
       line.label = weather_rows[i].key;
+      std::span<std::string_view const> const names{weather_row_names(static_cast<weather_row_e>(i))};
       if(weather_rows[i].toggle)
         std::format_to_n(line.value.data(), line.value.size() - 1u, "{}", now[i] > 0.5f ? "on" : "off");
+      else if(not names.empty())  // a whole value by its name (precipitation), held to the names there are
+        std::format_to_n(line.value.data(), line.value.size() - 1u, "{}",
+                         names[static_cast<std::size_t>(now[i] > 0.f ? std::min(std::round(now[i]), static_cast<float>(names.size() - 1u)) : 0.f)]);
       else
         std::format_to_n(line.value.data(), line.value.size() - 1u, "{:.2f}", static_cast<double>(now[i]));
       line.range = ranges[i];

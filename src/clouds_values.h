@@ -1,4 +1,4 @@
-// edworld: the clouds' constant buffer (clouds3d.hlsl's `clouds` at b4, 128 floats) made of the settings, the planet
+// edworld: the clouds' constant buffer (clouds3d.hlsl's `clouds` at b4, 132 floats) made of the settings, the planet
 // as read and the frame. One place for the game's draw (hooks.cc, from what it read) and the render test
 // (test/render_test.cc, from a scene of its own), so the test draws what the game gets.
 #pragma once
@@ -15,7 +15,10 @@
 
 namespace edworld
   {
-  inline constexpr std::size_t clouds_value_count{128u};
+  ///\brief 128 before W2, then 128..131 the precipitation's streaks and the ground fog; whole rows of four floats (a
+  /// constant buffer is a multiple of 16 bytes), the same size as clouds3d.hlsl declares (render_test reads it back)
+  inline constexpr std::size_t clouds_value_count{132u};
+  static_assert(clouds_value_count % 4u == 0u);
 
   ///\brief the planet the clouds are for, as read off the game (hooks.cc) or set by a test
   struct clouds_planet_t
@@ -40,6 +43,8 @@ namespace edworld
     float port_width{};       ///< the picture's width, pixels
     float noise_shift{};      ///< the steps' start moved by this, 0..1 (clouds_noise_shift)
     std::array<float, 12> snow{};  ///< the snow's values 112..123 (hooks.cc keeps the eye's way)
+    float precip_streak{};         ///< 1: what falls is rain, drawn as streaks (precipitation 3), 0: crystals
+    float fog_eye_m{-1.f};         ///< the eye's height over the ground for the fog (Status.json); under 0: not known
     };
 
   ///\brief what the values were made of, for the log lines of a change
@@ -93,9 +98,13 @@ namespace edworld
     if(s.aurora_activity >= 0.f)
       s.aurora_activity = std::min(s.aurora_activity, 9.f);
     s.aurora_dance = std::clamp(s.aurora_dance, 0.f, 2.f);
+    s.precipitation = std::min(s.precipitation, 3u);
+    s.precipitation_gain = std::clamp(s.precipitation_gain, 0.f, 3.f);
+    s.fog = s.fog > 0.f ? std::min(s.fog, 1.f) : 0.f;  // NaN as 0, as clouds_values takes it
+    s.fog_height_m = s.fog_height_m >= 10.f ? std::min(s.fog_height_m, 5000.f) : 10.f;
     }
 
-  ///\brief values 0..127 of the clouds' buffer: the start-only fields from `start`, the live ones from `s` (the game
+  ///\brief values 0..131 of the clouds' buffer: the start-only fields from `start`, the live ones from `s` (the game
   /// gives the two from their own places; a test may give the same settings twice)
   inline auto clouds_values(settings_t const & start, settings_t const & s, clouds_planet_t const & p,
                             clouds_frame_t const & f, std::array<float, clouds_value_count> & v) -> clouds_report_t
@@ -139,6 +148,11 @@ namespace edworld
     // the flicker's phase, wound in double: the shader's float seconds lose the 8 Hz after hours (C23)
     v[91] = static_cast<float>(std::fmod(f.flicker_s * 50.265, 6.283185307179586));
     std::copy(f.snow.begin(), f.snow.end(), v.begin() + 112);
+    v[128] = f.precip_streak;  // W2: rain's streaks (precipitation 3), else 0
+    // W2: the ground fog (0 = none: the shader draws none of it), its height and the eye's over the ground
+    v[129] = s.fog > 0.f ? std::min(s.fog, 1.f) : 0.f;  // NaN as 0
+    v[130] = s.fog_height_m >= 10.f ? std::min(s.fog_height_m, 5000.f) : 10.f;
+    v[131] = f.fog_eye_m;
     bool const by_kind{s.clouds_by_kind and p.kind != atmosphere_kind_e::unknown};
     if(not by_kind)
       return report;

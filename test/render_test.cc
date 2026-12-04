@@ -13,6 +13,7 @@
 #include "blue_noise.h"
 #include "clouds_values.h"
 #include "panel_math.h"
+#include "precipitation.h"
 #include "snow.h"
 #include "weather_menu_draw.h"
 
@@ -31,7 +32,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,6 +83,10 @@ namespace
     float field{-1.f};         ///< aurora_field
     bool aurora{true};
     bool snow{};
+    std::uint32_t precipitation{};  ///< with `snow`: the setting precipitation (W2), 0 = physical
+    float intensity{1.f};           ///< clouds_physics_intensity
+    float weather{1.f};             ///< clouds_weather
+    float fog{};                    ///< fog (W2), 0 = none
     float seconds{1000.f};
     float day_fade{1.f};
     float show{1.f};  ///< the picture's brightness (the night's: the aurora seen)
@@ -131,6 +138,39 @@ namespace
       std::fclose(f);
       }
     return bytes;
+    }
+
+  ///\brief the size in bytes of the constant buffer `name` as the shader's bytecode declares it (its RDEF chunk: the
+  /// buffers' count and place, then 24 bytes each: name's place, variables' count and place, size, flags, type); 0 when
+  /// not found
+  auto cbuffer_bytes(std::uint8_t const * code, std::size_t size, std::string_view name) -> std::uint32_t
+    {
+    auto const u32{[&](std::size_t at) -> std::uint32_t
+                     {
+                       std::uint32_t v{};
+                       if(at + 4u <= size)
+                         std::memcpy(&v, code + at, 4u);
+                       return v;
+                     }};
+    if(size < 32u or std::memcmp(code, "DXBC", 4u) != 0)
+      return 0u;
+    std::uint32_t const chunks{u32(28u)};
+    for(std::uint32_t c{}; c != chunks; ++c)
+      {
+      std::size_t const chunk{u32(32u + 4u * c)};
+      if(chunk + 8u > size or std::memcmp(code + chunk, "RDEF", 4u) != 0)
+        continue;
+      std::size_t const data{chunk + 8u};
+      std::uint32_t const count{u32(data)}, first{u32(data + 4u)};
+      for(std::uint32_t b{}; b != count; ++b)
+        {
+        std::size_t const desc{data + first + 24u * b};
+        std::size_t const at{data + u32(desc)};
+        if(at + name.size() < size and std::memcmp(code + at, name.data(), name.size()) == 0 and code[at + name.size()] == 0u)
+          return u32(desc + 12u);
+        }
+      }
+    return 0u;
     }
 
   ///\brief shaders: edworld's own (built in), or another's from <dir>\clouds3d_vs.cso and clouds3d_ps.cso (an older
@@ -295,6 +335,9 @@ namespace
     settings.aurora = s.aurora;
     settings.aurora_activity = s.activity;
     settings.aurora_field = s.field;
+    settings.clouds_physics_intensity = s.intensity;
+    settings.clouds_weather = s.weather;
+    settings.fog = s.fog;
     clouds_planet_t planet{};
     planet.kind = s.kind;
     planet.radius = r;
@@ -313,12 +356,14 @@ namespace
     now.pixel = pixel;
     if(s.snow)
       {
-      // on foot, under the clouds: the crystals of the kind, the eye still at its reference
-      snow_t const snow{snow_of(s.kind, false)};
-      now.snow[0] = snow.under_clouds * snow_most;
-      now.snow[1] = snow.clear * snow_most;
-      now.snow[2] = snow_fall_speed(1.3, snow.air_density);
+      // on foot, under the clouds: the crystals of the kind (precipitation 0), or the override's snow or rain (W2), the
+      // eye still at its reference; as hooks.cc atmo_snow_values gives them
+      precipitation_values_t const p{precipitation_values(precipitation_of(s.kind, false, s.precipitation, true, 1.f, 1.f), 1.3)};
+      now.snow[0] = p.under;
+      now.snow[1] = p.clear;
+      now.snow[2] = p.fall;
       now.snow[9] = snow_parts_all + 4.f;
+      now.precip_streak = p.streak;
       }
     std::array<float, clouds_value_count> values{};
     (void)clouds_values(settings, settings, planet, now, values);
@@ -477,7 +522,7 @@ namespace
     }
 
   constexpr UINT menu_width{640u};
-  constexpr UINT menu_height{480u};  // W1.1: 14 rows (the menu's box fits)
+  constexpr UINT menu_height{600u};  // W1.1: 14 rows, W2: 18 (the menu's box fits)
 
   ///\brief the weather menu (src/weather_menu_draw.h) as the game gets it: Dear ImGui's D3D11 backend with edworld's
   /// shaders, the list's font, the text size of build_info_after for this height, over a sky-like gradient; the menu
@@ -760,6 +805,10 @@ auto main(int argc, char ** argv) -> int
   check(g.device and g.vs and g.ps and g.layout and g.rtv and g.staging and g.depth and g.noise, "render: the device, the shaders and the targets made");
   if(failures)
     return 1;
+  // W2: the buffer clouds_values fills is the size clouds3d.hlsl declares (132 floats, whole rows of four)
+  check(cbuffer_bytes(g_clouds3d_ps, sizeof g_clouds3d_ps, "clouds") == clouds_value_count * sizeof(float)
+          and cbuffer_bytes(g_clouds3d_vs, sizeof g_clouds3d_vs, "clouds") == clouds_value_count * sizeof(float),
+        std::format("render: clouds3d.hlsl's cbuffer `clouds` is clouds_value_count ({}) floats", clouds_value_count).c_str());
 
   if(bench_w and bench_h)
     {
@@ -795,6 +844,7 @@ auto main(int argc, char ** argv) -> int
       float const lat{63.f * 0.017453293f};
       vec_t const in_aurora{-std::cos(lat) * up, std::sin(lat) * up, 0.f};
       vec_t const ahead{-std::cos(lat) * up + 0.3f * std::sin(lat), std::sin(lat) * up + 0.3f * std::cos(lat), 0.f};
+      float const ground{1.f + 2.f / p.radius};
       scene_t const scenes[]{
         {.name = "orbit_day_2R", .kind = p.kind, .radius = p.radius, .eye = {2.f, 0.3f, 0.2f}, .look = {0.f, 0.f, 0.f}, .activity = 7.f},
         {.name = "orbit_night_2R_k7", .kind = p.kind, .radius = p.radius, .eye = {-1.7f, 1.0f, 0.2f}, .look = {0.f, 0.2f, 0.f}, .activity = 7.f},
@@ -803,6 +853,17 @@ auto main(int argc, char ** argv) -> int
         {.name = "orbit_night_2R_no_aurora", .kind = p.kind, .radius = p.radius, .eye = {-1.7f, 1.0f, 0.2f}, .look = {0.f, 0.2f, 0.f}, .aurora = false},
         {.name = "inside_aurora_k7", .kind = p.kind, .radius = p.radius, .eye = in_aurora, .look = ahead, .activity = 7.f, .field = 1.f},
         {.name = "inside_aurora_no_aurora", .kind = p.kind, .radius = p.radius, .eye = in_aurora, .look = ahead, .aurora = false},
+        // W2: on the ground under an overcast, looking a little up (as the render test's ground pictures): nothing falling
+        // and no fog, then rain (precipitation 3), the fog (0.5, 300 m), both
+        {.name = "ground_off", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f}, .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius},
+         .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 1u, .intensity = 2.f, .weather = 2.f},
+        {.name = "ground_rain", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f}, .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius},
+         .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 3u, .intensity = 2.f, .weather = 2.f},
+        {.name = "ground_fog", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f}, .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius},
+         .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 1u, .intensity = 2.f, .weather = 2.f, .fog = 0.5f},
+        {.name = "ground_rain_fog", .kind = p.kind, .radius = p.radius, .eye = {ground, 0.f, 0.f},
+         .look = {ground + 0.2f / p.radius, 0.f, 1.f / p.radius}, .activity = 3.f, .field = 1.f, .snow = true, .precipitation = 3u,
+         .intensity = 2.f, .weather = 2.f, .fog = 0.5f},
       };
       for(scene_t const & s: scenes)
         {
@@ -956,6 +1017,50 @@ auto main(int argc, char ** argv) -> int
       check(snow_m.finite and mean_difference(snow_p, draw(g, no_snow)) > 0.0, (what + "the snow on the ground").c_str());
       }
     }
+  // W2, the overrides (not physics) on the ground under the clouds, looking a little up as the snow's pictures: rain
+  // under an overcast (Overcast's intensity and weather) on water, which snows nothing of its own, and the snow
+  // override on carbon dioxide, which has none either
+  {
+    auto const on_ground{[](std::string name, atmosphere_kind_e kind, std::uint32_t precipitation) -> scene_t
+                           {
+                             float const r{atmosphere_physics_table[static_cast<std::size_t>(kind) - 1u].radius_km * 1000.f};
+                             float const ground{1.f + 2.f / r};
+                             return {.name = std::move(name), .kind = kind, .radius = r, .eye = {ground, 0.f, 0.f},
+                                     .look = {ground + 0.2f / r, 0.f, 1.f / r}, .activity = 3.f, .field = 1.f, .snow = true,
+                                     .precipitation = precipitation, .intensity = 2.f, .weather = 2.f};
+                           }};
+    scene_t const rain{on_ground("water_ground_rain_overcast", atmosphere_kind_e::water, 3u)};
+    std::vector<float> const rain_p{draw(g, rain)};
+    picture(rain, rain_p);
+    scene_t const water_dry{on_ground("water_ground_dry", atmosphere_kind_e::water, 1u)};
+    scene_t const water_physical{on_ground("water_ground_physical", atmosphere_kind_e::water, 0u)};
+    scene_t const water_snow{on_ground("water_ground_snow_override", atmosphere_kind_e::water, 2u)};
+    std::vector<float> const dry_p{draw(g, water_dry)};
+    check(measure(rain_p).finite and mean_difference(rain_p, dry_p) > 0.0, "render: rain (precipitation 3) from the ground under an overcast");
+    check(mean_difference(draw(g, water_physical), dry_p) == 0.0, "render: water physically: nothing falls, as with precipitation 1");
+    check(mean_difference(rain_p, draw(g, water_snow)) > 0.0, "render: rain's streaks are not the snow's crystals");
+    scene_t const co2_snow{on_ground("co2_ground_snow_override", atmosphere_kind_e::carbon_dioxide, 2u)};
+    std::vector<float> const co2_snow_p{draw(g, co2_snow)};
+    picture(co2_snow, co2_snow_p);
+    check(measure(co2_snow_p).finite
+            and mean_difference(co2_snow_p, draw(g, on_ground("co2_ground_physical", atmosphere_kind_e::carbon_dioxide, 0u))) > 0.0,
+          "render: snow (precipitation 2) on carbon dioxide, which has none physically");
+    // the ground fog (fog 0.5, fog_height_m 300) on the same ground, nothing falling: thick towards the horizon, thin
+    // overhead; none from orbit
+    scene_t fog{water_dry};
+    fog.name = "water_ground_fog";
+    fog.fog = 0.5f;
+    std::vector<float> const fog_p{draw(g, fog)};
+    picture(fog, fog_p);
+    measure_t const fog_m{measure(fog_p)}, dry_m{measure(dry_p)};
+    check(fog_m.finite and fog_m.cover > dry_m.cover, "render: the ground fog covers more than the clouds alone");
+    float const r_water{atmosphere_physics_table[static_cast<std::size_t>(atmosphere_kind_e::water) - 1u].radius_km * 1000.f};
+    scene_t orbit{.name = "water_orbit_fog", .kind = atmosphere_kind_e::water, .radius = r_water, .eye = {3.f, 0.9f, 0.6f},
+                  .look = {0.f, 0.f, 0.f}, .activity = 7.f, .field = 1.f, .fog = 1.f};
+    scene_t orbit_clear{orbit};
+    orbit_clear.fog = 0.f;
+    check(mean_difference(draw(g, orbit), draw(g, orbit_clear)) == 0.0, "render: no ground fog from orbit");
+  }
   // the weather menu open over a picture (W1), drawn as build_info_after draws it
   std::vector<std::uint8_t> const menu{draw_menu(g.device, g.ctx)};
   check(menu.size() == std::size_t{menu_width} * menu_height * 3u, "render: the weather menu drawn by Dear ImGui's backend");
