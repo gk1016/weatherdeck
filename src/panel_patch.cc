@@ -35,6 +35,8 @@
 #include "pad_text_read.h"
 #include "weather_menu.h"
 #include "menu_draw_count.h"
+#include "weatherdeck_name.h"
+#include "weatherdeck_version.h"
 
 #include <imgui.h>
 #include <backends/imgui_impl_dx11.h>
@@ -2985,7 +2987,7 @@ namespace edworld
         yi += ground_text(dl, x0, yi, size, info, "no position in Status.json");
       format_into(line, "dest {} {:.30}", f.destination_body, f.destination_name);
       yi += ground_text(dl, x0, yi, size, info, line);
-      format_into(line, "lag {} fr {}", static_cast<unsigned long long>(cs.lag), EDWORLD_VERSION);
+      format_into(line, "lag {} fr {}", static_cast<unsigned long long>(cs.lag), WEATHERDECK_VERSION);
       yi += ground_text(dl, x0, yi, size, info, line);
       }
     ImGui::Render();
@@ -3896,13 +3898,11 @@ namespace edworld
     other_target_since = false;
     build_info_drawn_qpc = now;
 
-    // edworld's line, then the other plugins' that say theirs (an export <name>_build_info(char *, int) -> its length):
-    // their version and mode, so a player sees that they run (edupscale leaves no blur to tell it by, 2026-11-19)
+    // our line (W5: WEATHERDECK and its version, weatherdeck_name.h), then the other plugins' that say theirs (an export
+    // <name>_build_info(char *, int) -> its length): their version and mode, so a player sees that they run (edupscale
+    // leaves no blur to tell it by, 2026-11-19)
     char lines[3][96]{};
-    if(char const * const refused{chain_refusal()}; refused[0])
-      format_into(lines[0], "edworld {} off: 3Dmigoto before it ({})", EDWORLD_VERSION, refused);
-    else
-      format_into(lines[0], "edworld {}", EDWORLD_VERSION);
+    weatherdeck_corner_text(lines[0], WEATHERDECK_VERSION, chain_refusal());
     std::uint32_t count{1};
     using build_info_fn = int (*)(char *, int);
     for(auto const [module, name]: {std::pair{L"edupscale.dll", "edupscale_build_info"}, std::pair{L"edwide_screen.dll", "edwide_screen_build_info"}})

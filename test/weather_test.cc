@@ -6,6 +6,8 @@
 #include "imgui_config.h"
 #include "ini_save.h"
 #include "menu_draw_count.h"
+#include "weatherdeck_name.h"
+#include "weatherdeck_version.h"
 #include "precipitation.h"
 #include "runtime.h"
 #include "weather_menu.h"
@@ -17,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1052,6 +1055,28 @@ namespace
     check(not many.in_frame and many.frames == 0u and menu_draw_line(many).starts_with("menu draw 5s: frames 0, back-buffer draws per frame min/median/max 0/0/0"),
           "menu draw count: closed, nothing kept; an empty span reads 0");
     }
+
+  // W5 criterion 3: our name on screen and in the log (src/weatherdeck_name.h), the version as the build made it
+  auto weatherdeck_texts() -> void
+    {
+    char line[96]{};
+    weatherdeck_corner_text(line, "0.1.0-1234abc", "");
+    check(std::string_view{line} == "WEATHERDECK 0.1.0-1234abc", "name: the corner's line WEATHERDECK <version>");
+    weatherdeck_corner_text(line, "0.1.0", "d3d11_3dm.dll");
+    check(std::string_view{line} == "WEATHERDECK 0.1.0 off: 3Dmigoto before it (d3d11_3dm.dll)", "name: off by 3Dmigoto, WEATHERDECK's name too");
+    char cut[12]{};
+    weatherdeck_corner_text(cut, "0.1.0-1234abc", "");
+    check(std::string_view{cut} == "WEATHERDECK", "name: cut to the buffer, always ended");
+    check(weatherdeck_log_header("0.1.0-1234abc", "edworld", "v1.3.0-beta.1-70-g1234abc")
+            == "WEATHERDECK 0.1.0-1234abc (edworld v1.3.0-beta.1-70-g1234abc), read-only d3d11 observer",
+          "name: the log's first line WEATHERDECK <version> (edworld <upstream describe>)");
+    std::string const built{WEATHERDECK_VERSION};
+    std::printf("      this build: WEATHERDECK %s (edworld %s)\n", WEATHERDECK_VERSION, WEATHERDECK_UPSTREAM);
+    check(std::regex_match(built, std::regex{"[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9a-f]{7}(-dirty)?|-dev)?"}),
+          "name: the build's version is VERSION, with the short commit off a tagged clean tree");
+    check(std::string_view{WEATHERDECK_UPSTREAM}.starts_with("v") or std::string_view{WEATHERDECK_UPSTREAM} == "dev",
+          "name: upstream's describe on its v tags");
+    }
   }  // namespace
 
 auto main(int argc, char ** argv) -> int
@@ -1082,6 +1107,7 @@ auto main(int argc, char ** argv) -> int
   failed_save(full);
   focus();
   menu_draw_counts();
+  weatherdeck_texts();
   weather_menu_test_keys({nullptr, nullptr});
   std::printf(failures ? "FAILED (%d failure(s))\n" : "PASSED (%d failure(s))\n", failures);
   return failures ? 1 : 0;

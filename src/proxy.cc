@@ -8,6 +8,8 @@
 //    goes to the system copy, or the chain recurses until the stack runs out.
 #include "runtime.h"
 #include "edplugin_common_commit.h"
+#include "weatherdeck_name.h"
+#include "weatherdeck_version.h"
 #include "d3d11_proxy.h"
 
 #include <exception>
@@ -159,7 +161,13 @@ namespace
     opened = true;
     std::wstring const log_dir{directory_from(edplugin_common::edloader_log_dir_variable)};
     edworld::log_open(log_dir, edworld::plugin_name);
-    edworld::log_line("{} {}, read-only d3d11 observer", wide(edworld::plugin_name), EDWORLD_VERSION);
+    // W5: our name and version first, upstream's describe (and which of the two builds) beside it
+#if defined(EDWORLD_EHT)
+    constexpr std::string_view build{"edworld_eht"};
+#else
+    constexpr std::string_view build{"edworld"};
+#endif
+    edworld::log_line("{}", edworld::weatherdeck_log_header(WEATHERDECK_VERSION, build, WEATHERDECK_UPSTREAM));
     edworld::log_line("edplugin_common {}", EDPLUGIN_COMMON_COMMIT);
     edworld::start_settings(directory_from(edplugin_common::edloader_config_dir_variable), log_dir);
     }

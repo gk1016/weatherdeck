@@ -250,10 +250,15 @@ takes F7, F8 and NumLock). `menu = 0` turns the menu off; nothing is read then. 
 
 ## Check that it works
 
-edworld's name and version stand small and grey in the screen's bottom right corner (`build_info` moves it); in a
-picture wider than 16:9 (a wide window, several monitors) in the corner of its middle 16:9 part, where the game lays
-its HUD - with three 16:9 monitors, on the middle one. The log's `build_info:` line says where it went. Without them edworld
-is not running, or found no picture to draw into (`build_info: no swap chain's back buffer ...`). With edupscale or
+`WEATHERDECK` and its version (`WEATHERDECK 0.1.0-1234abc`: the `VERSION` file's number, and the build's commit
+unless it was built from a tagged release) stand small and grey in the screen's bottom right corner (`build_info` moves
+it); in a picture wider than 16:9 (a wide window, several monitors) in the corner of its middle 16:9 part, where the
+game lays its HUD - with three 16:9 monitors, on the middle one. The log's first line says the same with upstream
+edworld's version beside it (`WEATHERDECK 0.1.0-1234abc (edworld v1.3.0-beta.1-70-g1234abc), read-only d3d11
+observer`); the dll, the ini and the log keep edworld's names. The log's `build_info:` line says where the corner text
+went. Without it edworld is not running, or found no picture to draw into (`build_info: no swap chain's back buffer
+...`). `build_info = 0` hides the corner text; it is read at the start, so restart the game after changing it. The
+weather menu still opens and works with it hidden. With edupscale or
 edwide_screen loaded too, a line for each stands next to edworld's (above it at a bottom corner, below at a top one): its
 version and what it does now (edupscale's technique, edwide_screen's wings), so you see they run.
 
