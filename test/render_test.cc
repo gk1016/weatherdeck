@@ -636,8 +636,16 @@ namespace
   /// open on clouds_cyclones with the Storm preset's values but the tint changed (Custom), the ranges from the table
   /// of settings (src/settings_log.cc). RGB8, menu_width x menu_height; empty when something could not be made. W3: the
   /// picture's size and the line selected given (the rows scroll in a low picture, W2 finding 2)
-  auto draw_menu(ID3D11Device * device, ID3D11DeviceContext * ctx, UINT menu_width, UINT menu_height, std::size_t selected, int times = 1)
-    -> std::vector<std::uint8_t>
+  ///rief W5 criterion 2: the cost of one more draw of the menu's draw data, as panel_patch.cc menu_redraw does after
+  /// each later draw of the game to the back buffer (its state kept and put back not counted): medians over 100 draws
+  struct menu_bench_t
+    {
+    double gpu_ms{}, cpu_ms{};
+    int vertices{}, indices{};
+    };
+
+  auto draw_menu(ID3D11Device * device, ID3D11DeviceContext * ctx, UINT menu_width, UINT menu_height, std::size_t selected, int times = 1,
+                 menu_bench_t * bench = nullptr) -> std::vector<std::uint8_t>
     {
     std::vector<std::uint8_t> rgb;
     D3D11_TEXTURE2D_DESC d{};
@@ -715,6 +723,57 @@ namespace
       ctx->PSSetShaderResources(1, 1, &white);
       ctx->PSSetConstantBuffers(0, 1, &gate);
       ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      if(bench)
+        {
+        ID3D11Query * disjoint{};
+        ID3D11Query * begin{};
+        ID3D11Query * end{};
+        D3D11_QUERY_DESC q{};
+        q.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+        device->CreateQuery(&q, &disjoint);
+        q.Query = D3D11_QUERY_TIMESTAMP;
+        device->CreateQuery(&q, &begin);
+        device->CreateQuery(&q, &end);
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        std::vector<double> gpu, cpu;
+        for(int i{}; disjoint and begin and end and i != 110; ++i)
+          {
+          ctx->Begin(disjoint);
+          ctx->End(begin);
+          LARGE_INTEGER c0{}, c1{};
+          QueryPerformanceCounter(&c0);
+          ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+          QueryPerformanceCounter(&c1);
+          ctx->End(end);
+          ctx->End(disjoint);
+          D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+          UINT64 a{}, b{};
+          while(ctx->GetData(disjoint, &dj, sizeof dj, 0) != S_OK)
+            Sleep(0);
+          while(ctx->GetData(begin, &a, sizeof a, 0) != S_OK)
+            Sleep(0);
+          while(ctx->GetData(end, &b, sizeof b, 0) != S_OK)
+            Sleep(0);
+          if(i >= 10 and not dj.Disjoint and dj.Frequency and b >= a)
+            {
+            gpu.push_back(static_cast<double>(b - a) * 1000. / static_cast<double>(dj.Frequency));
+            cpu.push_back(static_cast<double>(c1.QuadPart - c0.QuadPart) * 1000. / static_cast<double>(frequency.QuadPart));
+            }
+          }
+        if(not gpu.empty())
+          {
+          std::sort(gpu.begin(), gpu.end());
+          std::sort(cpu.begin(), cpu.end());
+          bench->gpu_ms = gpu[gpu.size() / 2u];
+          bench->cpu_ms = cpu[cpu.size() / 2u];
+          }
+        bench->vertices = ImGui::GetDrawData()->TotalVtxCount;
+        bench->indices = ImGui::GetDrawData()->TotalIdxCount;
+        for(IUnknown * u: std::initializer_list<IUnknown *>{end, begin, disjoint})
+          if(u)
+            u->Release();
+        }
       ctx->CopyResource(staging, target);
       D3D11_MAPPED_SUBRESOURCE m{};
       if(SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
@@ -1268,6 +1327,12 @@ auto main(int argc, char ** argv) -> int
                     bench_w, bench_h, b.median_ms, b.min_ms, b.megapixels);
         }
       }
+    // W5 criterion 2: one more draw of the open menu (the box with all its rows), as each redraw after a game's draw to the
+    // back buffer costs
+    menu_bench_t mb{};
+    (void)draw_menu(g.device, g.ctx, bench_w, bench_h, 1u, 1, &mb);
+    std::printf("bench gpu: menu redraw %ux%u: gpu median %.4f ms, cpu median %.4f ms (%d vertices, %d indices)\n", bench_w, bench_h, mb.gpu_ms,
+                mb.cpu_ms, mb.vertices, mb.indices);
     return 0;
     }
 

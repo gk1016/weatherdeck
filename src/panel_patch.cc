@@ -3708,6 +3708,39 @@ namespace edworld
     menu_draw_count_t menu_draws{};
     LONGLONG menu_span_qpc{};
 
+    // W5 criterion 2: the menu's draw data, built once a frame at the label's point (ImGui's foreground list, drawn after
+    // the label's background list as before), its buffers then swapped into a list of edworld's own and drawn again
+    // after each later game draw to the back buffer while the menu is open: whatever the game draws there afterwards
+    // is covered again. The box is opaque, so a repeat over itself changes nothing but the text's soft edges (W4)
+    ImDrawList * menu_kept_list{};
+    ImDrawData menu_kept_data{};
+    ImGuiContext * menu_kept_imgui{};  ///< the context (and so the font's texture) the kept data was made in
+    bool menu_kept{};
+
+    ///\brief the menu's draw data of the frame just rendered kept (the foreground list's buffers taken, no copy; ImGui's
+    /// next NewFrame clears what it gets back)
+    auto keep_menu(float width, float height) -> void
+      {
+      ImDrawList * const fg{ImGui::GetForegroundDrawList()};
+      if(not menu_kept_list)
+        menu_kept_list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
+      menu_kept_list->CmdBuffer.swap(fg->CmdBuffer);
+      menu_kept_list->IdxBuffer.swap(fg->IdxBuffer);
+      menu_kept_list->VtxBuffer.swap(fg->VtxBuffer);
+      menu_kept_list->Flags = fg->Flags;
+      menu_kept_data.Clear();
+      menu_kept_data.Valid = true;
+      menu_kept_data.CmdLists.push_back(menu_kept_list);
+      menu_kept_data.CmdListsCount = 1;
+      menu_kept_data.TotalVtxCount = menu_kept_list->VtxBuffer.Size;
+      menu_kept_data.TotalIdxCount = menu_kept_list->IdxBuffer.Size;
+      menu_kept_data.DisplayPos = ImVec2{0.f, 0.f};
+      menu_kept_data.DisplaySize = ImVec2{width, height};
+      menu_kept_data.FramebufferScale = ImVec2{1.f, 1.f};
+      menu_kept_imgui = ImGui::GetCurrentContext();
+      menu_kept = true;
+      }
+
     ///\brief target 0 as bound (its view held in `rtv`, null without one) into last_*: looked at again when the view
     /// changes and each second
     auto look_at_target(ID3D11DeviceContext * ctx, LONGLONG now, ID3D11RenderTargetView *& rtv) -> void
@@ -3740,6 +3773,25 @@ namespace edworld
         last_texture = true;
         tex->Release();
         }
+      }
+
+    ///\brief (W5 criterion 2) after a game's draw to the back buffer `rtv` (last_desc) while the menu is open: the menu
+    /// drawn again from its kept draw data, when that was made for a target of this size in the context in use
+    auto menu_redraw(ID3D11DeviceContext * ctx, ID3D11RenderTargetView * rtv) -> void
+      {
+      if(not menu_kept or not r.imgui or menu_kept_imgui != r.imgui
+         or menu_kept_data.DisplaySize.x != static_cast<float>(last_desc.Width)
+         or menu_kept_data.DisplaySize.y != static_cast<float>(last_desc.Height))
+        return;
+      ImGui::SetCurrentContext(r.imgui);
+      {
+      state_scope_t const kept{ctx};
+      ctx->OMSetRenderTargets(1, &rtv, nullptr);
+      ctx->PSSetShaderResources(1, 1, &r.white);
+      ctx->PSSetConstantBuffers(0, 1, &r.white_gate);
+      ImGui_ImplDX11_RenderDrawData(&menu_kept_data);
+      }
+      menu_draws.menu_draw();
       }
     }  // namespace
 
@@ -3819,11 +3871,16 @@ namespace edworld
     // those still gets the text a few milliseconds after the last
     if(not other_target_since and (now - build_info_drawn_qpc) * 1000 / f.QuadPart < 4)
       {
+      // W5 criterion 2: a later draw of the frame to the back buffer: the menu over it again (the label keeps its gate)
+      if(menu_kept and s.menu != 0 and weather_menu_open())
+        menu_redraw(ctx, rtv);
       rtv->Release();
       return;
       }
     // with no version's line and the menu closed nothing is drawn
     bool const menu{weather_menu_open()};
+    if(not menu)
+      menu_kept = false;
     if(s.build_info == 0 and not menu)
       {
       rtv->Release();
@@ -3882,9 +3939,10 @@ namespace edworld
       dl->AddText(r.font, size, ImVec2{li.x + 1.f, li.y + 1.f}, IM_COL32(0, 0, 0, 200), lines[i]);
       dl->AddText(r.font, size, ImVec2{li.x, li.y}, im_colour(0x9aa0a6u), lines[i]);
       }
-    // the weather menu in the same frame, at the same text size
+    // the weather menu in the same frame, at the same text size; W5: in the foreground list (drawn after the label's, as
+    // in one list before), kept below to be drawn again after the frame's later draws to the back buffer
     if(menu)
-      weather_menu_draw(dl, r.font, size, d.Width, d.Height);
+      weather_menu_draw(ImGui::GetForegroundDrawList(), r.font, size, d.Width, d.Height);
     ImGui::Render();
     {
     state_scope_t const kept{ctx};
@@ -3894,7 +3952,10 @@ namespace edworld
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     }
     if(menu)
+      {
       menu_draws.menu_draw();
+      keep_menu(sw, sh);
+      }
     rtv->Release();
     if(not told_build_info and s.build_info != 0)
       {
@@ -3924,7 +3985,11 @@ namespace edworld
     if(not rtv)
       return;
     if(last_texture and last_back)
+      {
       menu_draws.back_draw();
+      // W5 criterion 2: the menu over it again
+      menu_redraw(ctx, rtv);
+      }
     rtv->Release();
     }
   }  // namespace edworld
