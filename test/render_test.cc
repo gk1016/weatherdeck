@@ -94,6 +94,7 @@ namespace
     float dust{};                   ///< dust (W3), 0 = none
     float storm{};                  ///< storm (W4, the storm deck), 0 = none
     bool bolt{true};                ///< false: the bolts' values (160..163) left 0, the flashes' light alone (W4)
+    vec_t eye_v{0.f, 0.f, 0.f};     ///< (W5) with `snow`: the eye's way, m/s east, north, up of the ground under it
     float seconds{1000.f};
     float day_fade{1.f};
     float show{1.f};  ///< the picture's brightness (the night's: the aurora seen)
@@ -375,6 +376,9 @@ namespace
       now.snow[1] = p.clear;
       now.snow[2] = p.fall;
       now.snow[9] = snow_parts_all + 4.f;
+      now.snow[6] = s.eye_v.x;
+      now.snow[7] = s.eye_v.y;
+      now.snow[8] = s.eye_v.z;
       now.precip_streak = p.streak;
       }
     std::array<float, clouds_value_count> values{};
@@ -1853,6 +1857,113 @@ auto main(int argc, char ** argv) -> int
                              ++c.shafts;
                            return c;
                          }};
+  // W5 criterion 5: the streaks' shape. Width: each row's peaks of the light the rain adds (over its least 6 pixels to the
+  // left and right by 0.03 and more), the full width at half that height, the crossings between pixels interpolated
+  // (a peak whose half height is not reached within 5 pixels left out: not a streak but the edge of something wide).
+  // Length: the streak pixels (as rain_seen counts them) joined to their neighbours (8 ways) into streaks, each streak's
+  // height in rows, weighted by its pixels (the streak a streak pixel belongs to; a streak off the screen's middle leans
+  // a little); `short_share` the streak pixels in streaks under 3 widths high (round specks). Colour:
+  // the mean light the streaks add over their pixels, above the light the rain adds 4 pixels to their left and right (its
+  // haze), red, green, blue
+  struct streak_shape_t
+    {
+    double width{}, length{}, short_share{};
+    int peaks{};
+    double added[3]{};
+    };
+  auto const streak_shape{[&](std::vector<float> const & on, std::vector<float> const & off) -> streak_shape_t
+                            {
+                              streak_shape_t r{};
+                              auto const lit{[&](std::size_t i) -> float
+                                               { return (on[i * 4u] + on[i * 4u + 1u] + on[i * 4u + 2u]) - (off[i * 4u] + off[i * 4u + 1u] + off[i * 4u + 2u]); }};
+                              double widths{};
+                              for(UINT y{}; y != big_h; ++y)
+                                for(UINT x{7u}; x + 7u < big_w; ++x)
+                                  {
+                                  std::size_t const i{std::size_t{y} * big_w + x};
+                                  float const v{lit(i)};
+                                  if(v <= lit(i - 1u) or v < lit(i + 1u))
+                                    continue;
+                                  float base{v};
+                                  for(int k{-6}; k <= 6; ++k)
+                                    base = std::min(base, lit(static_cast<std::size_t>(static_cast<std::ptrdiff_t>(i) + k)));
+                                  if(v - base < 0.03f)
+                                    continue;
+                                  float const half{base + 0.5f * (v - base)};
+                                  std::size_t l{i}, rr{i};
+                                  while(l > i - 6u and lit(l - 1u) >= half)
+                                    --l;
+                                  while(rr < i + 6u and lit(rr + 1u) >= half)
+                                    ++rr;
+                                  if(l == i - 6u or rr == i + 6u)
+                                    continue;
+                                  double const left{static_cast<double>(l) - std::clamp((lit(l) - half) / std::max(lit(l) - lit(l - 1u), 1e-6f), 0.f, 1.f)};
+                                  double const right{static_cast<double>(rr) + std::clamp((lit(rr) - half) / std::max(lit(rr) - lit(rr + 1u), 1e-6f), 0.f, 1.f)};
+                                  widths += right - left;
+                                  ++r.peaks;
+                                  }
+                              r.width = r.peaks ? widths / r.peaks : 0.;
+                              std::vector<std::uint8_t> mark(std::size_t{big_w} * big_h, 0u);
+                              double brighter{};
+                              for(UINT y{}; y != big_h; ++y)
+                                for(UINT x{4u}; x + 4u < big_w; ++x)
+                                  {
+                                  std::size_t const i{std::size_t{y} * big_w + x};
+                                  if(lit(i) - 0.5f * (lit(i - 4u) + lit(i + 4u)) > 0.02f)
+                                    {
+                                    mark[i] = 1u;
+                                    auto const add{[&](std::size_t j, std::size_t k) { return on[j * 4u + k] - off[j * 4u + k]; }};
+                                    for(std::size_t k{}; k != 3u; ++k)
+                                      r.added[k] += add(i, k) - 0.5f * (add(i - 4u, k) + add(i + 4u, k));
+                                    brighter += 1.;
+                                    }
+                                  }
+                              for(double & a: r.added)
+                                a = brighter > 0. ? a / brighter : 0.;
+                              // the streaks: union-find over the marked pixels, each joined to its marked neighbours above
+                              std::vector<std::uint32_t> parent(mark.size());
+                              auto const root{[&](std::uint32_t a) -> std::uint32_t
+                                                {
+                                                  while(parent[a] != a)
+                                                    a = parent[a] = parent[parent[a]];
+                                                  return a;
+                                                }};
+                              for(std::size_t i{}; i != mark.size(); ++i)
+                                parent[i] = static_cast<std::uint32_t>(i);
+                              for(UINT y{1u}; y != big_h; ++y)
+                                for(UINT x{1u}; x + 1u < big_w; ++x)
+                                  {
+                                  std::size_t const i{std::size_t{y} * big_w + x};
+                                  if(not mark[i])
+                                    continue;
+                                  for(std::size_t const j: {i - big_w - 1u, i - big_w, i - big_w + 1u, i - 1u})
+                                    if(mark[j])
+                                      parent[root(static_cast<std::uint32_t>(j))] = root(static_cast<std::uint32_t>(i));
+                                  }
+                              std::vector<std::uint32_t> top(mark.size(), UINT32_MAX), bottom(mark.size(), 0u), count(mark.size(), 0u);
+                              for(std::size_t i{}; i != mark.size(); ++i)
+                                if(mark[i])
+                                  {
+                                  std::uint32_t const c{root(static_cast<std::uint32_t>(i))};
+                                  std::uint32_t const y{static_cast<std::uint32_t>(i / big_w)};
+                                  top[c] = std::min(top[c], y);
+                                  bottom[c] = std::max(bottom[c], y);
+                                  ++count[c];
+                                  }
+                              double pixels{}, weighted{}, short_pixels{};
+                              for(std::size_t c{}; c != mark.size(); ++c)
+                                if(count[c])
+                                  {
+                                  double const high{static_cast<double>(bottom[c] - top[c] + 1u)};
+                                  pixels += count[c];
+                                  weighted += high * count[c];
+                                  if(high < 3. * r.width)
+                                    short_pixels += count[c];
+                                  }
+                              r.length = pixels > 0. ? weighted / pixels : 0.;
+                              r.short_share = pixels > 0. ? short_pixels / pixels : 0.;
+                              return r;
+                            }};
   auto const thunder_scene{[&](std::string name, float height_m) -> scene_t
                              {
                                scene_t s{low_scene(std::move(name), atmosphere_kind_e::sulphur_dioxide, r_so2, height_m, 1.f)};
@@ -1861,6 +1972,7 @@ auto main(int argc, char ** argv) -> int
                                s.precipitation = 3u;
                                return s;
                              }};
+  double full_width[2]{}, half_width[2]{};
   for(float const height_m: {2.f, 1200.f})
     for(bool const half: {false, true})
       {
@@ -1883,6 +1995,17 @@ auto main(int argc, char ** argv) -> int
                         / ground_contrast(over_ground(std::vector<float>(rain_p.size(), 0.f), ground, true), ground, 9000.f, 11000.f)};
       std::printf("      %s: the ridge 10 km ahead keeps %.2f of its contrast\n", rain.name.c_str(), kept);
       check(kept > 0.3, (rain.name + ": in the rain (fog 0) the ground 10 km away keeps a third of its contrast and more").c_str());
+      // W5 criterion 5: long and thin, grey-blue, the eye still (vertical streaks, no round specks)
+      streak_shape_t const shape{streak_shape(rain_p, dry_p)};
+      std::printf("      %s: streaks %.2f px wide (%d peaks), %.1f px long, %.1fx; %.3f of their pixels in runs under 3 widths; light added "
+                  "r %.4f g %.4f b %.4f\n",
+                  rain.name.c_str(), shape.width, shape.peaks, shape.length, shape.length / std::max(shape.width, 1e-6), shape.short_share,
+                  shape.added[0], shape.added[1], shape.added[2]);
+      (half ? half_width : full_width)[height_m < 10.f ? 0 : 1] = shape.width;
+      if(not half)
+        check(shape.length >= 12. * shape.width, (rain.name + ": still eye, streaks at least 12x as long as wide").c_str());
+      check(shape.short_share < 0.25, (rain.name + ": still eye, under a quarter of the streak pixels in round specks").c_str());
+      check(shape.added[2] >= shape.added[0], (rain.name + ": the rain's light grey-blue (blue at least red), not cream").c_str());
       if(height_m < 10.f and not half)
         {
         // (a) the rain's gate by the cover over the eye: the deck's; without it the haze of sulphur dioxide (cover 0.45 at
@@ -1899,6 +2022,35 @@ auto main(int argc, char ** argv) -> int
         check(seen.streak_pixels > 3 * bare_seen.streak_pixels, "so2: full rain under the storm deck, little under the kind's own haze");
         }
       }
+  for(int k{}; k != 2; ++k)
+    {
+    std::printf("      rain %s: streak width %.2f px at full size, %.2f px at half size laid over the picture\n", k ? "air" : "ground", full_width[k],
+                half_width[k]);
+    check(half_width[k] > 0. and half_width[k] <= full_width[k] + 2.,
+          (std::string{"so2 rain "} + (k ? "air" : "ground") + ": at half size the streaks no more than 2 px wider than at full size").c_str());
+    }
+  // W5 criterion 5: the eye flying forward at 200 m/s at 1.2 km under the deck: the streaks slant by the eye's way, at half
+  // size as the game draws them
+  {
+    scene_t moving{thunder_scene("so2_thunder_rain_air_moving", 1200.f)};
+    vec_t const up{normalized(moving.eye)};
+    vec_t const east{normalized(cross(vec_t{0.f, 1.f, 0.f}, up))};
+    vec_t const north{cross(up, east)};
+    vec_t forward{moving.look - moving.eye};
+    forward = normalized(forward - up * dot(forward, up));
+    moving.eye_v = {200.f * dot(forward, east), 200.f * dot(forward, north), 0.f};
+    scene_t dry{moving};
+    dry.precipitation = 1u;
+    ground_t const ground{make_ground(moving, big_w, big_h, 1200.f, 10000.f)};
+    std::vector<float> const rain_p{draw_sized(g, moving, big_w, big_h, true, ground.depth)};
+    std::vector<float> const dry_p{draw_sized(g, dry, big_w, big_h, true, ground.depth)};
+    big_picture(moving.name, over_ground(rain_p, ground, true), 1.f);
+    shaft_count_t const seen{rain_seen(rain_p, dry_p, ground)};
+    streak_shape_t const shape{streak_shape(rain_p, dry_p)};
+    std::printf("      %s (east %.1f north %.1f m/s): %d pixels lit by the streaks, streaks %.2f px wide, vertical runs %.1f px\n", moving.name.c_str(),
+                static_cast<double>(moving.eye_v.x), static_cast<double>(moving.eye_v.y), seen.streak_pixels, shape.width, shape.length);
+    check(measure(rain_p).finite and seen.streak_pixels > 2000, "so2 rain, the eye at 200 m/s: the streaks plainly seen (over 2000 pixels)");
+  }
   // W4 criterion 3: lightning you can see by day, under the Thunderstorm preset's deck on sulphur dioxide (lightning 3, no
   // rain here, fog 0): from the ground and from the air under the deck (1.2 km), by day and at night, each at the first time
   // from 1000 s on that a flash about the eye 3..12 km ahead has its bolt (its first strike) at half its power or more

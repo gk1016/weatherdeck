@@ -1135,7 +1135,20 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
 static const float rain_reach = 150.f;
 static const float rain_least_px = 1.3f;  // the speck's size: a full width at half height of 1.5 pixels
 static const float rain_haze_most = 0.2f;
-static const float rain_long = 8.f;
+// W5 rain that reads as rain (claude/plans/2026-12-04-w5-flicker-name-rain.md, criterion 5): the streaks are cells of
+// rain_cell (east, north, up; taller than wide, larger than the snow's: fewer, farther apart near the eye), each streak
+// at least rain_long times as long as wide and whole inside its cell (no cut ends); a neutral grey-blue (rain_colour times
+// rain_light of the light's brightness, not the kind's tint) laid over what is behind by rain_opacity at the most, so it
+// lightens only what is darker than itself; fading out from rain_fade_m to rain_reach, where the haze and the shafts carry
+// the rain on. At half size the least width is rain_least_half_px of the half target's pixels (wide enough to be sampled
+// there, no more than 2 pixels wider than at full size once laid over the picture)
+static const float rain_long = 36.f;
+static const float3 rain_cell = float3(1.6f, 1.6f, 4.f);
+static const float rain_least_half_px = 0.75f;
+static const float3 rain_colour = float3(0.66f, 0.72f, 0.80f);
+static const float rain_light = 0.35f;
+static const float rain_opacity = 0.55f;
+static const float rain_fade_m = 40.f;
 
 float4 rain_along(ps_in input, float3 ray, float3 centre)
   {
@@ -1206,14 +1219,21 @@ float4 rain_along(ps_in input, float3 ray, float3 centre)
   float3 dir = float3(dot(ray_model, east), dot(ray_model, north), dot(ray_model, up));
   float3 shift = float3(snow_east, snow_north, snow_up);
   float3 moving = -float3(snow_drift_east + snow_v_east, snow_drift_north + snow_v_north, snow_fall + snow_v_up);
-  float streak = min(length(moving) * rain_shutter_s, snow_cell);
+  float streak = length(moving) * rain_shutter_s;
   moving = normalize(moving + float3(0.f, 0.f, -1e-4f));
   float x_scale = length(float3(frame_rows[270].x, frame_rows[271].x, frame_rows[272].x));
-  float pixel_angle = 2.f * cloud_pixel / max(cloud_view_width * x_scale, 1.f);
+  // W5: the least width in the picture's pixels: rain_least_px at full size, rain_least_half_px of the half target's
+  float full_angle = 2.f / max(cloud_view_width * x_scale, 1.f);
+  float least_px = cloud_pixel > 1.5f ? rain_least_half_px * cloud_pixel : rain_least_px;
+  // the longest streak of this way that fits a cell
+  float3 way_abs = max(abs(moving), 1e-4f);
+  float fits = 0.9f * min(min(rain_cell.x / way_abs.x, rain_cell.y / way_abs.y), rain_cell.z / way_abs.z);
+  float bright = dot(frame_rows[293].xyz, float3(0.2126f, 0.7152f, 0.0722f)) * day * present * frame_rows[90].y;
+  float3 own_colour = rain_colour * bright * rain_light;
 
   // the same distances for every pixel (no start of its own, as the snow's): a streak runs over many pixels, each of
   // which must look into the same cell to draw it whole
-  float glow = 0.f;
+  float covers = 0.f;
   [loop]
   for(int i = 0; i != (with_drops ? snow_samples : 0); ++i)
     {
@@ -1221,27 +1241,37 @@ float4 rain_along(ps_in input, float3 ray, float3 centre)
     if(t > way)
       break;
     float3 at = shift + dir * t;
-    float3 cell = floor(at / snow_cell);
-    cell -= 1280.f * floor(cell / 1280.f);
+    float3 corner = floor(at / rain_cell);
+    float3 cell = corner - 1280.f * floor(corner / 1280.f);
     if(hash(cell + 17.f) > many)
       continue;
-    float3 drop = (floor(at / snow_cell) + 0.15f + 0.7f * float3(hash(cell), hash(cell + 3.f), hash(cell + 7.f))) * snow_cell;
-    float along = dot(drop - shift, dir);
+    float own = rain_drop_m * (0.5f + hash(cell + 11.f));
+    float size = max(own, full_angle * t * least_px);
+    // a streak at least rain_long times as long as it is wide, as the eye sees a falling drop; whole in its cell: its
+    // middle where its ends stay inside
+    float long_way = min(max(streak, rain_long * size), fits);
+    float3 inset = min(0.5f * long_way * way_abs + size, 0.5f * rain_cell);
+    float3 drop = corner * rain_cell + inset + (rain_cell - 2.f * inset) * float3(hash(cell), hash(cell + 3.f), hash(cell + 7.f));
+    // the ray's nearest approach to the streak's line (drop + moving u): right also when the streak runs along the ray
+    // (the eye flying into the rain), where the point at the drop's own distance would leave a dot
+    float3 from_eye = shift - drop;
+    float lean = dot(dir, moving);
+    float d_ray = dot(dir, from_eye), d_way = dot(moving, from_eye);
+    float on_way = (d_way - lean * d_ray) / max(1.f - lean * lean, 1e-4f);
+    float on_streak = clamp(on_way, -0.5f * long_way, 0.5f * long_way);
+    float along = dot(drop + moving * on_streak - shift, dir);
     if(along < snow_near || along > way)
       continue;
-    float own = rain_drop_m * (0.5f + hash(cell + 11.f));
-    float size = max(own, pixel_angle * along * rain_least_px);
-    float3 off = shift + dir * along - drop;
-    float on_way = dot(off, moving);
-    float3 across = off - moving * on_way;
-    // a streak at least rain_long times as long as it is wide, as the eye sees a falling drop (a cell at the most)
-    float long_way = min(max(streak, rain_long * size), snow_cell);
-    float speck = exp(-2.f * dot(across, across) / (size * size)) * saturate(1.f - abs(on_way) / (long_way * 0.5f + size));
-    // as bright at any width, the far ones fainter
-    glow += speck * (0.3f + 0.7f * hash(cell + 13.f)) * (0.2f + 0.3f * toward) * rain_glass * (1.f - 0.6f * along / rain_reach);
+    size = max(own, full_angle * along * least_px);
+    float3 across = shift + dir * along - drop - moving * on_streak;
+    // even along the streak, its ends soft
+    float speck = exp(-2.f * dot(across, across) / (size * size)) * smoothstep(0.5f * long_way + size, 0.45f * long_way, abs(on_way));
+    float a = speck * rain_opacity * (0.5f + 0.5f * hash(cell + 13.f)) * (1.f - smoothstep(rain_fade_m, rain_reach, along));
+    covers += (1.f - covers) * a;
     }
-  float3 colour = light * (snow_albedo * glow * 12.f + haze * (0.1f + 0.13f * toward));
-  return float4(colour, haze);
+  // the streaks over the haze of the way: as bright as W4 drew it, but grey-blue as the streaks, not in the kind's tint
+  float3 haze_colour = rain_colour / dot(rain_colour, float3(0.2126f, 0.7152f, 0.0722f)) * bright * haze * (0.1f + 0.13f * toward);
+  return float4(own_colour * covers + (1.f - covers) * haze_colour, covers + (1.f - covers) * haze);
   }
 
 // W4 rain shafts (an override, not physics): under the deck, columns of falling rain seen at a distance, a darkening,
