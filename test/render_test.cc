@@ -713,7 +713,9 @@ namespace
       std::array<std::string_view, weather_row_count> table_ranges{};
       for(std::size_t i{}; i != weather_row_count; ++i)
         table_ranges[i] = menu_setting_range(weather_rows[i].key);
-      menu_view_t const view{make_menu_view(now, weather_physical, selected, 3u, "F10", table_ranges)};
+      // W5 criterion 4: the header as on the SulphurDioxide planet of Graham's flights (its volume drawn)
+      menu_view_t const view{make_menu_view(now, weather_physical, selected, 3u, "F10", table_ranges,
+                                            menu_atmosphere_t{atmosphere_kind_e::sulphur_dioxide, 2892152.f, menu_clouds_e::volume})};
       hud_span_t const hud{hud_span(menu_width, menu_height)};
       // W4: `times` draws in the frame, as the label's frame may run more than once a presented frame
       for(int t{}; t != times; ++t)

@@ -4,6 +4,7 @@
 // test/render_test.cc draws the same picture the game gets (test/data/render/weather_menu.png).
 #pragma once
 
+#include "menu_atmosphere.h"
 #include "weather_presets.h"
 
 #include <imgui.h>
@@ -39,6 +40,8 @@ namespace edworld
     ///\brief on the preset's line, when the preset picked is not the one in use: shown in place of its range (owned
     /// here, so a copy of the view keeps it; menu_line_range)
     std::array<char, 48> preset_note{};
+    ///\brief (W5) the header's second line: what was detected (menu_atmosphere.h)
+    std::array<char, 112> atmosphere{};
     };
 
   ///\brief the range text of line `i`: the preset's note when there is one, else the line's range
@@ -57,14 +60,16 @@ namespace edworld
 
   ///\brief the menu's lines: `now` the rows' values in use, `at_open` theirs when the menu opened, `selected` the line
   /// (0 the preset's), `pick` the preset Left/Right chose, `key` menu_key's name, `ranges` each row's range from the
-  /// table of settings
+  /// table of settings, `atmo` what was detected (W5, the header's line)
   [[nodiscard]]
   inline auto make_menu_view(weather_values_t const & now, weather_values_t const & at_open, std::size_t selected, std::size_t pick,
-                             std::string_view key, std::array<std::string_view, weather_row_count> const & ranges) -> menu_view_t
+                             std::string_view key, std::array<std::string_view, weather_row_count> const & ranges,
+                             menu_atmosphere_t const & atmo = {}) -> menu_view_t
     {
     menu_view_t v{};
     v.selected = selected < menu_line_count ? selected : 0u;
     std::format_to_n(v.title.data(), v.title.size() - 1u, "WEATHER   {} closes", key);
+    v.atmosphere = menu_atmosphere_line(atmo);
     std::string_view const current{weather_preset_name(now)};
     std::string_view const picked{weather_presets[pick < weather_presets.size() ? pick : 0u].name};
     menu_line_t & preset{v.lines[0]};
@@ -159,9 +164,12 @@ namespace edworld
     value_w = std::max(value_w, width("< Thunderstorm >"));
     value_w = std::max(value_w, width("Thick cloud *"));
     std::string_view const title{v.title.data()};
-    float const inner{std::max({label_w + gap + value_w + gap + range_w, width(title), width(menu_hint_rows), width(menu_hint_keys)})};
+    std::string_view const atmosphere{v.atmosphere.data()};
+    float const inner{std::max({label_w + gap + value_w + gap + range_w, width(title), width(atmosphere), width(menu_hint_rows), width(menu_hint_keys)})};
     float const w{std::ceil(inner + 2.f * pad)};
-    float const rows_top{y + pad + line * 1.5f};
+    // W5: the header is the title and, under it, what was detected
+    float const header{atmosphere.empty() ? 0.f : line};
+    float const rows_top{y + pad + header + line * 1.5f};
     // the slots between the title and the keys' help that fit above `bottom`
     float const room{(bottom - rows_top - (line * 0.5f + line * 2.f + pad - line * 0.3f)) / line};
     menu_window_t const window{menu_window(menu_line_count, v.selected, room > 0.f ? static_cast<std::size_t>(std::min(room, 1e6f)) : 0u)};
@@ -175,7 +183,9 @@ namespace edworld
     dl->AddRectFilled(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x080c12u), round);
     dl->AddRect(ImVec2{x, y}, ImVec2{x + w, y + h}, colour(0x4c5b6au), round, 0, 1.f);
     text(x + pad, y + pad, 0xe8eef4u, title);
-    dl->AddLine(ImVec2{x + pad, y + pad + line * 1.1f}, ImVec2{x + w - pad, y + pad + line * 1.1f}, colour(0x404d5au), 1.f);
+    if(not atmosphere.empty())
+      text(x + pad, y + pad + line, 0xb4bcc4u, atmosphere);
+    dl->AddLine(ImVec2{x + pad, y + pad + header + line * 1.1f}, ImVec2{x + w - pad, y + pad + header + line * 1.1f}, colour(0x404d5au), 1.f);
     float const value_x{x + pad + label_w + gap};
     float const range_x{value_x + value_w + gap};
     float const lines_top{rows_top + (window.scrolls ? line : 0.f)};

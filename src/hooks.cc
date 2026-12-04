@@ -5814,6 +5814,11 @@ namespace edworld
       if(volume)
         draw_volume(ctx, live, object_b, frame_b, index_count, instance_count, start_index, base_vertex, start_instance);
       stop_clouds_timing(ctx, timing);
+      // W5 criterion 4: what the weather menu's header says was drawn for the picture (not the small reflections' target)
+      if(object and frame and port.Width >= 1024.f)
+        weather_menu_note_atmosphere(static_cast<atmosphere_kind_e>(atmo_kind.load(std::memory_order_relaxed)),
+                                     atmo_kind_radius.load(std::memory_order_relaxed), volume ? menu_clouds_e::volume : menu_clouds_e::flat,
+                                     GetTickCount64());
       if(not volume and object and frame)
         {
         orig_vs_set_shader(ctx, clouds.vs, nullptr, 0);

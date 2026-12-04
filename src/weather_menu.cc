@@ -73,6 +73,19 @@ namespace edworld
 
     menu_state_t m;
 
+    // W5 criterion 4: what the clouds were last drawn for (weather_menu_note_atmosphere), and when each kind of clouds was
+    // drawn last (0: never)
+    struct detected_t
+      {
+      atmosphere_kind_e kind{atmosphere_kind_e::unknown};
+      float radius_m{};
+      std::uint64_t volume_ms{};
+      std::uint64_t flat_ms{};
+      };
+
+    detected_t detected;
+    constexpr std::uint64_t detected_fresh_ms{2000u};
+
     auto windows_down(int virtual_key) noexcept -> bool { return (GetAsyncKeyState(virtual_key) & 0x8000) != 0; }
 
     auto game_in_front() noexcept -> bool;
@@ -318,7 +331,8 @@ namespace edworld
       for(std::size_t i{}; i != weather_row_count; ++i)
         ranges[i] = menu_setting_range(weather_rows[i].key);
       std::string const key{menu_key_name(start_fields().menu_key)};
-      menu_view_t const view{make_menu_view(weather_values(settings()), m.at_open, m.selected, m.pick, key, ranges)};
+      menu_view_t const view{make_menu_view(weather_values(settings()), m.at_open, m.selected, m.pick, key, ranges,
+                                            weather_menu_atmosphere(GetTickCount64()))};
       // left in the part of the picture the game lays its HUD in, as build_info's corner
       hud_span_t const hud{hud_span(width, height)};
       float const x{static_cast<float>(hud.left) + std::round(size * 1.5f)};
@@ -351,5 +365,26 @@ namespace edworld
   auto weather_menu_draw(ImDrawList * dl, ImFont * font, float size, std::uint32_t width, std::uint32_t height) noexcept -> void
     {
     (void)menu_guard.run([&] { draw(dl, font, size, width, height); }, after_fault);
+    }
+
+  auto weather_menu_note_atmosphere(atmosphere_kind_e kind, float radius_m, menu_clouds_e clouds, std::uint64_t now_ms) noexcept -> void
+    {
+    detected.kind = kind;
+    detected.radius_m = radius_m;
+    if(clouds == menu_clouds_e::volume)
+      detected.volume_ms = now_ms;
+    else if(clouds == menu_clouds_e::flat)
+      detected.flat_ms = now_ms;
+    }
+
+  auto weather_menu_atmosphere(std::uint64_t now_ms) noexcept -> menu_atmosphere_t
+    {
+    auto const fresh{[&](std::uint64_t at) { return at != 0u and now_ms >= at and now_ms - at <= detected_fresh_ms; }};
+    menu_atmosphere_t a{detected.kind, detected.radius_m, menu_clouds_e::none};
+    if(fresh(detected.volume_ms))
+      a.clouds = menu_clouds_e::volume;
+    else if(fresh(detected.flat_ms))
+      a.clouds = menu_clouds_e::flat;
+    return a;
     }
   }  // namespace edworld

@@ -1077,6 +1077,47 @@ namespace
     check(std::string_view{WEATHERDECK_UPSTREAM}.starts_with("v") or std::string_view{WEATHERDECK_UPSTREAM} == "dev",
           "name: upstream's describe on its v tags");
     }
+
+  // W5 criterion 4: what was detected, the menu's header line (src/menu_atmosphere.h, weather_menu.cc)
+  auto detected_line() -> void
+    {
+    auto const so2_line{menu_atmosphere_line({atmosphere_kind_e::sulphur_dioxide, 2892152.f, menu_clouds_e::volume})};
+    std::string_view const so2{so2_line.data()};
+    std::printf("      %s\n", std::string{so2}.c_str());
+    check(so2 == "Atmosphere: SulphurDioxide \xC2\xB7 radius 2892 km \xC2\xB7 clouds: volume \xC2\xB7 thin haze",
+          "detected: SulphurDioxide, its radius in km, the volume, a thin haze (opacity 0.30)");
+    // the class by the table's opacity: < 0.4 thin haze (Argon 0.39), < 0.75 cloud (Nitrogen 0.50, NeonRich 0.58), else dense
+    // (ArgonRich 0.78, Water 0.98)
+    check(menu_kind_class(atmosphere_kind_e::argon) == "thin haze" and menu_kind_class(atmosphere_kind_e::nitrogen) == "cloud"
+            and menu_kind_class(atmosphere_kind_e::methane_rich) == "cloud" and menu_kind_class(atmosphere_kind_e::argon_rich) == "dense cloud"
+            and menu_kind_class(atmosphere_kind_e::water) == "dense cloud" and menu_kind_class(atmosphere_kind_e::unknown) == "not classified yet",
+          "detected: the class from the kind's opacity (0.4, 0.75), unknown not classified yet");
+    bool every{true};
+    for(std::size_t k{1}; k <= atmosphere_clouds_table.size(); ++k)
+      {
+      auto const kind{static_cast<atmosphere_kind_e>(k)};
+      auto const kept{menu_atmosphere_line({kind, 3e6f, menu_clouds_e::flat})};
+      std::string_view const line{kept.data()};
+      every = every and menu_kind_name(kind) != "unknown" and line.find(menu_kind_name(kind)) != std::string_view::npos
+              and line.ends_with(menu_kind_class(kind)) and line.size() < 111u;
+      }
+    check(every, "detected: every kind named as the journal has it, its class at the end, the line within its buffer");
+    auto const none_line{menu_atmosphere_line({})};
+    std::string_view const none{none_line.data()};
+    check(none == "Atmosphere: unknown \xC2\xB7 radius not read \xC2\xB7 clouds: none \xC2\xB7 not classified yet",
+          "detected: nothing read yet");
+    // which clouds: drawn within the last 2 s, the volume before the flat layer
+    check(weather_menu_atmosphere(1000u).clouds == menu_clouds_e::none and weather_menu_atmosphere(1000u).kind == atmosphere_kind_e::unknown,
+          "detected: no clouds drawn yet, none");
+    weather_menu_note_atmosphere(atmosphere_kind_e::carbon_dioxide, 3687046.f, menu_clouds_e::flat, 10000u);
+    check(weather_menu_atmosphere(11000u).clouds == menu_clouds_e::flat and weather_menu_atmosphere(11000u).kind == atmosphere_kind_e::carbon_dioxide
+            and weather_menu_atmosphere(11000u).radius_m == 3687046.f,
+          "detected: the flat layer drawn 1 s ago, its kind and radius");
+    weather_menu_note_atmosphere(atmosphere_kind_e::carbon_dioxide, 3687046.f, menu_clouds_e::volume, 10500u);
+    check(weather_menu_atmosphere(11000u).clouds == menu_clouds_e::volume, "detected: the volume and the flat layer both lately: volume");
+    check(weather_menu_atmosphere(12400u).clouds == menu_clouds_e::volume and weather_menu_atmosphere(12600u).clouds == menu_clouds_e::none,
+          "detected: none 2 s after the last draw");
+    }
   }  // namespace
 
 auto main(int argc, char ** argv) -> int
@@ -1108,6 +1149,7 @@ auto main(int argc, char ** argv) -> int
   focus();
   menu_draw_counts();
   weatherdeck_texts();
+  detected_line();
   weather_menu_test_keys({nullptr, nullptr});
   std::printf(failures ? "FAILED (%d failure(s))\n" : "PASSED (%d failure(s))\n", failures);
   return failures ? 1 : 0;
