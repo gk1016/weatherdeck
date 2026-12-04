@@ -636,7 +636,7 @@ namespace
   /// open on clouds_cyclones with the Storm preset's values but the tint changed (Custom), the ranges from the table
   /// of settings (src/settings_log.cc). RGB8, menu_width x menu_height; empty when something could not be made. W3: the
   /// picture's size and the line selected given (the rows scroll in a low picture, W2 finding 2)
-  ///rief W5 criterion 2: the cost of one more draw of the menu's draw data, as panel_patch.cc menu_redraw does after
+  ///\brief W5 criterion 2: the cost of one more draw of the menu's draw data, as panel_patch.cc menu_redraw does after
   /// each later draw of the game to the back buffer (its state kept and put back not counted): medians over 100 draws
   struct menu_bench_t
     {
