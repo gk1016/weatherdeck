@@ -34,6 +34,7 @@
 #include "panel_math.h"
 #include "pad_text_read.h"
 #include "weather_menu.h"
+#include "menu_draw_count.h"
 
 #include <imgui.h>
 #include <backends/imgui_impl_dx11.h>
@@ -3682,38 +3683,41 @@ namespace edworld
       targets_seen[target_seen_next++ % std::size(targets_seen)] = target_seen_t{tex, d.Width, d.Height, d.Format, back};
       return back;
       }
-    }  // namespace
 
-  auto build_info_after(ID3D11DeviceContext * ctx, ID3D11Device * device) -> void
-    {
-    settings_t const & s{start_fields()};
-    if(s.build_info == 0 and s.menu == 0)
-      return;
-    LONGLONG const now{qpc()};
-    static LONGLONG const frequency{[]() noexcept
-                                      {
-                                        LARGE_INTEGER q{};
-                                        QueryPerformanceFrequency(&q);
-                                        return q.QuadPart ? q.QuadPart : 1;
-                                      }()};
-    LARGE_INTEGER f{};
-    f.QuadPart = frequency;
-    if(build_info_first_qpc == 0)
-      build_info_first_qpc = now;
-    ID3D11RenderTargetView * rtv{};
-    ctx->OMGetRenderTargets(1, &rtv, nullptr);
-    if(not rtv)
-      return;
-    // the target as at the last call: its texture's description and whether it is the back buffer kept (D7,
-    // 2026-11-18: GetResource, GetType, QueryInterface and GetDesc on each draw before)
-    static ID3D11RenderTargetView * last_rtv{};
-    static D3D11_TEXTURE2D_DESC last_desc{};
-    static bool last_back{};
-    static bool last_texture{};
-    static LONGLONG last_look{};
-    // looked at again each second too: a view made again at a freed one's address (a resize) is not taken for the old
-    if(rtv != last_rtv or now - last_look > frequency)
+    auto qpc_frequency() noexcept -> LONGLONG
       {
+      static LONGLONG const frequency{[]() noexcept
+                                        {
+                                          LARGE_INTEGER q{};
+                                          QueryPerformanceFrequency(&q);
+                                          return q.QuadPart ? q.QuadPart : 1;
+                                        }()};
+      return frequency;
+      }
+
+    // the target as at the last call: its texture's description and whether it is the back buffer kept (D7,
+    // 2026-11-18: GetResource, GetType, QueryInterface and GetDesc on each draw before); shared by build_info_after and
+    // menu_after_draw (W5)
+    ID3D11RenderTargetView * last_rtv{};
+    D3D11_TEXTURE2D_DESC last_desc{};
+    bool last_back{};
+    bool last_texture{};
+    LONGLONG last_look{};
+
+    // W5 criterion 1: the menu's draws counted a frame while it is open (menu_draw_count.h), a log line every 5 s
+    menu_draw_count_t menu_draws{};
+    LONGLONG menu_span_qpc{};
+
+    ///\brief target 0 as bound (its view held in `rtv`, null without one) into last_*: looked at again when the view
+    /// changes and each second
+    auto look_at_target(ID3D11DeviceContext * ctx, LONGLONG now, ID3D11RenderTargetView *& rtv) -> void
+      {
+      ctx->OMGetRenderTargets(1, &rtv, nullptr);
+      if(not rtv)
+        return;
+      // looked at again each second too: a view made again at a freed one's address (a resize) is not taken for the old
+      if(rtv == last_rtv and now - last_look <= qpc_frequency())
+        return;
       last_rtv = rtv;
       last_look = now;
       last_texture = false;
@@ -3737,6 +3741,23 @@ namespace edworld
         tex->Release();
         }
       }
+    }  // namespace
+
+  auto build_info_after(ID3D11DeviceContext * ctx, ID3D11Device * device) -> void
+    {
+    settings_t const & s{start_fields()};
+    if(s.build_info == 0 and s.menu == 0)
+      return;
+    LONGLONG const now{qpc()};
+    LONGLONG const frequency{qpc_frequency()};
+    LARGE_INTEGER f{};
+    f.QuadPart = frequency;
+    if(build_info_first_qpc == 0)
+      build_info_first_qpc = now;
+    ID3D11RenderTargetView * rtv{};
+    look_at_target(ctx, now, rtv);
+    if(not rtv)
+      return;
     if(not last_texture)
       {
       rtv->Release();
@@ -3764,13 +3785,35 @@ namespace edworld
     // back buffer counts twice
     if(s.menu != 0)
       {
+      bool new_frame{};
       if(menu_other_since or (now - menu_frame_qpc) * 1000 / f.QuadPart >= 4)
         {
         ++menu_frame;
         menu_other_since = false;
         menu_frame_qpc = now;
+        new_frame = true;
         }
       weather_menu_input(menu_frame, GetTickCount64());
+      // W5 criterion 1: counted while the menu is open, by the same frames; the span's line every 5 s
+      if(not weather_menu_open())
+        menu_draws.reset();
+      else
+        {
+        if(new_frame or not menu_draws.in_frame)
+          {
+          bool const began{menu_draws.in_frame};
+          menu_draws.frame();
+          if(not began)
+            menu_span_qpc = now;
+          else if(now - menu_span_qpc >= 5 * frequency)
+            {
+            log_line("{}", menu_draw_line(menu_draws));
+            menu_draws.new_span();
+            menu_span_qpc = now;
+            }
+          }
+        menu_draws.back_draw();
+        }
       }
     // once a frame: the frame's first draw to the back buffer comes after draws to other targets; a frame with none of
     // those still gets the text a few milliseconds after the last
@@ -3850,6 +3893,8 @@ namespace edworld
     ctx->PSSetConstantBuffers(0, 1, &r.white_gate);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     }
+    if(menu)
+      menu_draws.menu_draw();
     rtv->Release();
     if(not told_build_info and s.build_info != 0)
       {
@@ -3868,5 +3913,18 @@ namespace edworld
       for(std::uint32_t i{1}; i < count; ++i)
         log_line("build_info: with \"{}\" (another plugin's)", lines[i]);
       }
+    }
+
+  auto menu_after_draw(ID3D11DeviceContext * ctx) -> void
+    {
+    if(start_fields().menu == 0 or not weather_menu_open())
+      return;
+    ID3D11RenderTargetView * rtv{};
+    look_at_target(ctx, qpc(), rtv);
+    if(not rtv)
+      return;
+    if(last_texture and last_back)
+      menu_draws.back_draw();
+    rtv->Release();
     }
   }  // namespace edworld

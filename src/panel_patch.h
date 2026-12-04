@@ -31,6 +31,9 @@ namespace edworld
   ///\brief called right after a game's non-indexed draw (settings: build_info): when it drew to a swap chain's back
   /// buffer, edworld's name and version go into the configured corner of the picture, once a frame
   auto build_info_after(ID3D11DeviceContext * ctx, ID3D11Device * device) -> void;
+  ///\brief (W5) called right after a game's indexed or indirect draw while the weather menu is open: a draw to the swap
+  /// chain's back buffer counted for the `menu draw 5s` line; nothing while the menu is closed
+  auto menu_after_draw(ID3D11DeviceContext * ctx) -> void;
   ///\brief edworld_eht: a model of `count` indices not in the registry was sampled - NEW MODEL under the right sphere for a
   /// while (render thread)
   auto sphere_note_new_model(std::uint32_t count) noexcept -> void;

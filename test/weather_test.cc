@@ -5,6 +5,7 @@
 #include "clouds_values.h"
 #include "imgui_config.h"
 #include "ini_save.h"
+#include "menu_draw_count.h"
 #include "precipitation.h"
 #include "runtime.h"
 #include "weather_menu.h"
@@ -996,6 +997,61 @@ namespace
           "menu_key: Up, Down, Left, Right, Enter, Backspace and Shift refused, F10, INSERT, A taken");
     check(menu_key_of("F10 ") == 0x79u and not menu_key_of("F10x") and not menu_key_of("ctrl"), "menu_key: a name read, a wrong one refused");
     }
+
+  // W5 criterion 1: the menu's draws counted a frame (src/menu_draw_count.h) and the log's line
+  auto menu_draw_counts() -> void
+    {
+    menu_draw_count_t c{};
+    // frame 1: the label's point (a game's draw, the menu), then 3 more game draws: the last one after the menu (J)
+    c.frame();
+    c.back_draw();
+    c.menu_draw();
+    c.back_draw();
+    c.back_draw();
+    c.back_draw();
+    // frame 2: two game draws, each followed by the menu (the fix's redraw): nothing after it
+    c.frame();
+    c.back_draw();
+    c.menu_draw();
+    c.back_draw();
+    c.menu_draw();
+    // frame 3: a game draw, no menu (K)
+    c.frame();
+    c.back_draw();
+    // frame 4 begins: 3 ended
+    c.frame();
+    c.back_draw();
+    c.menu_draw();
+    check(c.frames == 3u and c.no_menu == 1u and c.game_after == 1u, "menu draw count: 3 frames ended, 1 without the menu, 1 drawn over after it");
+    check(c.back_spread.least == 1u and c.back_spread.median(c.frames) == 2u and c.back_spread.most == 4u,
+          "menu draw count: back-buffer draws a frame min/median/max 1/2/4");
+    check(c.menu_spread.least == 0u and c.menu_spread.median(c.frames) == 1u and c.menu_spread.most == 2u,
+          "menu draw count: menu draws a frame min/median/max 0/1/2");
+    std::string const line{menu_draw_line(c)};
+    std::printf("      %s\n", line.c_str());
+    check(line == "menu draw 5s: frames 3, back-buffer draws per frame min/median/max 1/2/4, menu draws per frame min/median/max "
+                  "0/1/2, frames with 0 menu draws 1, game draws to the back buffer after the menu's last draw: frames 1",
+          "menu draw count: the log's line as the plan words it");
+    // a new span keeps the frame being counted; frame 4 then ends into it
+    c.new_span();
+    check(c.frames == 0u and c.in_frame and c.back == 1u and c.menu == 1u, "menu draw count: a new span keeps the frame in progress");
+    c.frame();
+    check(c.frames == 1u and c.no_menu == 0u and c.game_after == 0u and c.back_spread.median(1u) == 1u, "menu draw count: the kept frame ends into the new span");
+    // many draws: the median from the histogram's last bin, the max exact
+    menu_draw_count_t many{};
+    for(int f{}; f != 3; ++f)
+      {
+      many.frame();
+      for(int d{}; d != 300; ++d)
+        many.back_draw();
+      }
+    many.frame();
+    check(many.back_spread.most == 300u and many.back_spread.median(many.frames) == 255u and many.back_spread.least == 300u,
+          "menu draw count: over 255 draws the max exact, the median held at the histogram's last bin");
+    many.reset();
+    check(not many.in_frame and many.frames == 0u and menu_draw_line(many).starts_with("menu draw 5s: frames 0, back-buffer draws per frame min/median/max 0/0/0"),
+          "menu draw count: closed, nothing kept; an empty span reads 0");
+    }
   }  // namespace
 
 auto main(int argc, char ** argv) -> int
@@ -1025,6 +1081,7 @@ auto main(int argc, char ** argv) -> int
   frames();
   failed_save(full);
   focus();
+  menu_draw_counts();
   weather_menu_test_keys({nullptr, nullptr});
   std::printf(failures ? "FAILED (%d failure(s))\n" : "PASSED (%d failure(s))\n", failures);
   return failures ? 1 : 0;
