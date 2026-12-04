@@ -449,9 +449,11 @@ namespace edworld
   [[nodiscard]]
   auto menu_setting_range(std::string_view name) noexcept -> std::string_view;
   ///\brief the weather menu's settings written back to the ini, each by its line (ini_save.h: the key's line replaced,
-  /// commented or not, else added; every other line as it was), their values as settings() has them now; through a
-  /// temporary file put in the ini's place. Live settings only, the others passed over. A failure is logged (false)
-  auto save_live_settings(std::span<std::string_view const> names) noexcept -> bool;
+  /// commented or not, else added; every other line as it was), their values as settings() has them now, into the file
+  /// as it is at the save; through a temporary file put in the ini's place. A key whose line the player changed since
+  /// edworld last read the file is not written: the file's value is read and published (logged). Live settings only,
+  /// the others passed over. A failure is false, logged when `say` (the menu says the first of a run of failures only)
+  auto save_live_settings(std::span<std::string_view const> names, bool say = true) noexcept -> bool;
   ///\brief doc/settings.md from the table of settings, to the file `EDWORLD_SETTINGS_DOC` names; nothing without it
   /// (true). After log_open: a failure is logged (false), the game goes on
   [[nodiscard]]

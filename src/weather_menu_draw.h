@@ -34,8 +34,19 @@ namespace edworld
     std::array<char, 64> title{};
     std::array<menu_line_t, menu_line_count> lines{};
     std::size_t selected{};
+    ///\brief on the preset's line, when the preset picked is not the one in use: shown in place of its range (owned
+    /// here, so a copy of the view keeps it; menu_line_range)
     std::array<char, 48> preset_note{};
     };
+
+  ///\brief the range text of line `i`: the preset's note when there is one, else the line's range
+  [[nodiscard]]
+  inline auto menu_line_range(menu_view_t const & v, std::size_t i) noexcept -> std::string_view
+    {
+    if(i == 0u and v.preset_note[0] != '\0')
+      return std::string_view{v.preset_note.data()};
+    return v.lines[i].range;
+    }
 
   inline constexpr std::string_view menu_preset_range{"Physical, Clear, Overcast, Storm"};
   inline constexpr std::string_view menu_hint_rows{"Up/Down: row   Left/Right: change (Shift: more)"};
@@ -61,10 +72,7 @@ namespace edworld
       std::format_to_n(preset.value.data(), preset.value.size() - 1u, "{}", current);
     preset.range = menu_preset_range;
     if(v.selected == 0u and picked != current)
-      {
       std::format_to_n(v.preset_note.data(), v.preset_note.size() - 1u, "Enter applies it (now {})", current);
-      preset.range = std::string_view{v.preset_note.data()};
-      }
     for(std::size_t i{}; i != weather_row_count; ++i)
       {
       menu_line_t & line{v.lines[i + 1u]};
@@ -92,11 +100,12 @@ namespace edworld
     float const line{std::round(size * 1.4f)};
     float const gap{std::round(size * 1.5f)};
     float label_w{}, value_w{}, range_w{};
-    for(menu_line_t const & l: v.lines)
+    for(std::size_t i{}; i != menu_line_count; ++i)
       {
+      menu_line_t const & l{v.lines[i]};
       label_w = std::max(label_w, width(l.label));
       value_w = std::max(value_w, width(std::string_view{l.value.data()}));
-      range_w = std::max(range_w, width(l.range));
+      range_w = std::max(range_w, width(menu_line_range(v, i)));
       }
     value_w = std::max(value_w, width("< Overcast >"));
     std::string_view const title{v.title.data()};
@@ -121,7 +130,7 @@ namespace edworld
                           colour(0x3c6496u, 200u), round);
       text(x + pad, ly, i == 0u ? 0xe8eef4u : 0xc8ccd0u, l.label);
       text(value_x, ly, l.changed ? 0xffd27fu : 0xffffffu, std::string_view{l.value.data()});
-      text(range_x, ly, i == v.selected ? 0xb4bcc4u : 0x8a9098u, l.range);
+      text(range_x, ly, i == v.selected ? 0xb4bcc4u : 0x8a9098u, menu_line_range(v, i));
       }
     text(x + pad, hints_top, 0x8a9098u, menu_hint_rows);
     text(x + pad, hints_top + line, 0x8a9098u, menu_hint_keys);

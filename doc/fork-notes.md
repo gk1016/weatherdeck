@@ -46,8 +46,11 @@ atmosphere-kind clouds).
 ## Weather menu input (W1)
 
 Decided 2026-12-03 (`claude/plans/2026-12-03-w1-weather-menu.md`): the weather menu reads its keys with
-`GetAsyncKeyState`, once a frame, on the render thread (`weather_menu_input`, called from `build_info_after` at its
-once-a-frame point, the frame's first draw to the swap chain's back buffer), and only while the foreground window
+`GetAsyncKeyState`, once a frame, on the render thread (`weather_menu_input`, called from `build_info_after` with the
+menu's own count of the frames: a frame begins at the first draw to the swap chain's back buffer after a draw to another
+target, or 4 ms after the last in a game that draws to none; a second call with the same count reads nothing; W1.1,
+apart from the label's 4 ms throttle; a frame that draws to another target between two draws to the back buffer still
+counts twice, which only a Present hook would close), and only while the foreground window
 belongs to the game's process (`GetForegroundWindow` + `GetWindowThreadProcessId`). Presses are edge-detected against
 the last frame; Up/Down/Left/Right repeat while held. No hook of the game's window procedure, of `Present`, or of raw
 input: a WndProc subclass or a Present hook is a new hook point in the chain (EDHM/3Dmigoto, ReShade, ED-UP, edloader
@@ -117,6 +120,10 @@ installer.
         bash tools/test.sh build/edworld-release <scratch>/test-scratch
 
   `WINEDLLOVERRIDES` is then just an unused variable: Windows loads the `d3d11.dll` beside the exe first by itself.
+  With `EDWORLD_SKIP_TEST_APP=1` in that environment test.sh leaves test_app out (both builds' cases) and runs the rest
+  (render_test, weather_test, doc.sh): the way to run it on a machine or in a lane that must not write to Saved Games
+  (below; ISSUES W0-1), as the EVO-X2's lanes do (W1.1). `.gitattributes` keeps `tools/*.sh` LF in every checkout
+  (W1.1), so a Windows checkout with `core.autocrlf=true` no longer hands bash CRLF scripts.
 - **Danger, test_app.exe on a real Windows profile**: `test/test_app.cc:2101-2113` writes a made-up `Status.json`
   to `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous\` (under wine that is the throwaway prefix),
   and edworld reads it there (`SHGetKnownFolderPath(FOLDERID_SavedGames)`, `src/game_state.cc:639`, which ignores

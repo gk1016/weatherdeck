@@ -36,11 +36,23 @@ the game binds them to, and the default `menu_key = F10` is, as far as known her
 fault (`menu: ... (1 of 1)`) and then `menu: off for this session (the limit of faults, 1 fault(s))`. The menu is off
 after it and the game draws on, as asked. Library behaviour, the same for every guard (build_info's too).
 
+**W1.1-1 (OBS)** The weather menu's frame count (W1.1 criterion 3, `build_info_after`) has no Present to key on: a
+frame begins at the first draw to the back buffer after a draw to another target (or 4 ms after the last). A game frame
+that draws to another target between two draws to the back buffer counts as two, so the keys are read twice in it
+(harmless for the edge detector, which compares with the last read). Only a Present hook closes it; the plan forbids
+one. Found 2026-12-03 in the W1.1 wave by reading.
+
+**W1.1-2 (OBS)** When the menu's save finds the player's own change of the key (W1.1 criterion 1), the log has the
+menu's `menu: <key> <value>` line for the value it then does not write, followed by `settings: <key> changed in ...:
+its value there kept, the menu's not written` and the `settings: read again` line with the file's value. Correct, but
+the first line alone reads as saved. Found 2026-12-03 in weather_test's log.
+
+### CLOSED
+
 **W1-3 (MED)** tools/test.sh has no way to leave test_app out, so in a lane that forbids writes outside the checkout
 the whole suite cannot run as written (W0-1: test_app writes `Saved Games\...\Status.json`). The W1 wave ran it once
 by mistake (a copy meant to skip test_app did not, CRLF); the folder it made held only that file and was removed.
 Fix: an option or variable in test.sh to skip run_variant, or W0-1's redirect.
-
-### CLOSED
-
-(none)
+  CLOSED 2026-12-03 by W1.1 criterion 9 (commit `4963d93`): `EDWORLD_SKIP_TEST_APP=1` in tools/test.sh, `tools/*.sh`
+  LF by `.gitattributes`. Evidence: the W1.1 suite run (`--- test_app: not run (EDWORLD_SKIP_TEST_APP=1)`,
+  `=== overall: PASSED`, Saved Games untouched); no screenshot, nothing on screen.

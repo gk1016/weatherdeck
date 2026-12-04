@@ -8,6 +8,10 @@
 # Environment: EDWORLD_WINEPREFIX: a wine prefix kept warm between runs (made on first use, reused; a fresh one each
 # run cost minutes in wineboot), WINE_COMMON_TIMEOUT (seconds for one wine run, 600 unless set); with no DISPLAY,
 # WINE_USE_EGL=1 unless set. Needs edplugin_common cloned in the checkout (its tools/wine-common.sh).
+# EDWORLD_SKIP_TEST_APP=1: test_app.exe not run (both builds' cases: the ini, creator_pass, faults, a second device,
+# the chain); render_test, weather_test and tools/doc.sh still run. For a native Windows run (no wine): test_app writes a
+# made-up Status.json into the user's real Saved Games (ISSUES W0-1), so a machine or a lane that must not write there
+# sets it (doc/fork-notes.md, Toolchain (Windows)).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 COMMON=$HERE/edplugin_common/tools/wine-common.sh
@@ -191,8 +195,12 @@ weather_case() {
   [[ $r -eq 0 ]] || rc=1
 }
 
-run_variant edworld
-run_variant edworld_eht
+if [[ ${EDWORLD_SKIP_TEST_APP:-} == 1 ]]; then
+  echo "--- test_app: not run (EDWORLD_SKIP_TEST_APP=1)"
+else
+  run_variant edworld
+  run_variant edworld_eht
+fi
 render_case
 weather_case
 echo "--- tools/doc.sh: the ini's rules and doc/settings.md with no device"

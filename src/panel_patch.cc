@@ -3656,6 +3656,11 @@ namespace edworld
     std::uint32_t target_seen_next{};
     bool other_target_since{true};  ///< a draw to another target came since the text was last drawn
     LONGLONG build_info_drawn_qpc{};
+    // the weather menu's own count of the frames (weather_menu_input), apart from the label's: a frame begins at the
+    // first draw to the back buffer after a draw to another target; in a game that draws to none, 4 ms after the last
+    std::uint64_t menu_frame{};
+    bool menu_other_since{true};
+    LONGLONG menu_frame_qpc{};
     LONGLONG build_info_first_qpc{};
     bool told_build_info{};
     bool told_no_back_buffer{};
@@ -3743,6 +3748,7 @@ namespace edworld
       {
       rtv->Release();
       other_target_since = true;
+      menu_other_since = true;
       if(not told_no_back_buffer and (now - build_info_first_qpc) / f.QuadPart >= 30)
         {
         told_no_back_buffer = true;
@@ -3751,6 +3757,21 @@ namespace edworld
         }
       return;
       }
+    // the weather menu's keys, once a frame by its own count (menu_frame), before and apart from the label's throttle
+    // below, which a label not drawn (create() failing) leaves open for the frame's next draws: weather_menu_input
+    // passes over a second call with the same count, and a frame the count misses only reads the keys a frame later.
+    // Without a hook of Present (doc/fork-notes.md) a frame that draws to another target between two draws to the
+    // back buffer counts twice
+    if(s.menu != 0)
+      {
+      if(menu_other_since or (now - menu_frame_qpc) * 1000 / f.QuadPart >= 4)
+        {
+        ++menu_frame;
+        menu_other_since = false;
+        menu_frame_qpc = now;
+        }
+      weather_menu_input(menu_frame, GetTickCount64());
+      }
     // once a frame: the frame's first draw to the back buffer comes after draws to other targets; a frame with none of
     // those still gets the text a few milliseconds after the last
     if(not other_target_since and (now - build_info_drawn_qpc) * 1000 / f.QuadPart < 4)
@@ -3758,9 +3779,7 @@ namespace edworld
       rtv->Release();
       return;
       }
-    // the weather menu's keys, once a frame here; with no version's line and the menu closed nothing is drawn
-    if(s.menu != 0)
-      weather_menu_input(GetTickCount64());
+    // with no version's line and the menu closed nothing is drawn
     bool const menu{weather_menu_open()};
     if(s.build_info == 0 and not menu)
       {

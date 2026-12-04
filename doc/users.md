@@ -209,8 +209,8 @@ closes it again. It changes the weather at once, without a new start of the game
   with storms and more haze. The line says `Custom` when the values are no preset's. A preset sets only the menu's
   lines.
 - The lines below are the settings read while the game runs: `clouds_physics_intensity`, `clouds_weather`,
-  `clouds_cyclones`, `clouds_haze`, `clouds_tint`, `clouds_size_var`, `aurora`, `aurora_gain`, `snow`, `snow_gain`
-  ([settings.md](settings.md)), each with its value and its range; a value changed since the menu opened is yellow.
+  `clouds_cyclones`, `clouds_haze`, `clouds_tint`, `clouds_size_var`, `clouds_by_kind`, `clouds_lumps_by_layer`,
+  `aurora`, `aurora_gain`, `aurora_dance`, `aurora_flicker`, `snow`, `snow_gain` ([settings.md](settings.md)), each with its value and its range; a value changed since the menu opened is yellow.
   **Enter** flips a switch's line.
 - **Backspace** puts the line back to its value when the menu opened; on the Preset line, every line.
 

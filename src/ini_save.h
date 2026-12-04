@@ -12,12 +12,18 @@
 
 namespace edworld
   {
-  ///\brief `text` (an ini) with `key = value` as the line of `key`: the last line that sets it (`key = ...`, not
-  /// `key += ...`), else the first comment that names it (`;key = ...`, as edworld writes the settings it adds), else a
-  /// new line at the end in the text's own line end (after one ended for a last line without). The line replaced keeps
-  /// its line end; a UTF-8 byte order mark stays
+  ///\brief where the line of `key` is in `text` (an ini): [start, end) counted from the text's start (a byte order
+  /// mark included), `end` before its "\r\n" or "\n"; `start` npos when there is none
+  struct ini_key_line_t
+    {
+    std::size_t start{std::string_view::npos};
+    std::size_t end{};
+    };
+
+  ///\brief the line of `key` in `text`: the last line that sets it (`key = ...`, not `key += ...`), else the first
+  /// comment that names it (`;key = ...`, as edworld writes the settings it adds); none: start npos
   [[nodiscard]]
-  inline auto ini_with_value(std::string_view text, std::string_view key, std::string_view value) -> std::string
+  inline auto ini_key_line(std::string_view text, std::string_view key) -> ini_key_line_t
     {
     std::string_view const body{edplugin_common::ini_without_bom(text)};
     std::size_t const bom{text.size() - body.size()};
@@ -49,15 +55,36 @@ namespace edworld
         }
       start = nl == std::string_view::npos ? body.size() : nl + 1;
       }
+    if(set_start != std::string_view::npos)
+      return {bom + set_start, bom + set_end};
+    if(named_start != std::string_view::npos)
+      return {bom + named_start, bom + named_end};
+    return {};
+    }
+
+  ///\brief the text of `key`'s line in `text` (ini_key_line), empty when there is none: the save compares it with the
+  /// same line as edworld last read the file, a difference is the player's own change
+  [[nodiscard]]
+  inline auto ini_key_line_text(std::string_view text, std::string_view key) -> std::string_view
+    {
+    ini_key_line_t const at{ini_key_line(text, key)};
+    return at.start == std::string_view::npos ? std::string_view{} : text.substr(at.start, at.end - at.start);
+    }
+
+  ///\brief `text` (an ini) with `key = value` as the line of `key` (ini_key_line), else a new line at the end in the
+  /// text's own line end (after one ended for a last line without). The line replaced keeps its line end; a UTF-8
+  /// byte order mark stays
+  [[nodiscard]]
+  inline auto ini_with_value(std::string_view text, std::string_view key, std::string_view value) -> std::string
+    {
+    std::string_view const body{edplugin_common::ini_without_bom(text)};
     std::string out;
     out.reserve(text.size() + key.size() + value.size() + 8u);
-    std::size_t const at_start{set_start != std::string_view::npos ? set_start : named_start};
-    std::size_t const at_end{set_start != std::string_view::npos ? set_end : named_end};
-    if(at_start != std::string_view::npos)
+    if(ini_key_line_t const at{ini_key_line(text, key)}; at.start != std::string_view::npos)
       {
-      out.append(text.substr(0, bom + at_start));
+      out.append(text.substr(0, at.start));
       ((out.append(key) += " = ") += value);
-      out.append(body.substr(at_end));
+      out.append(text.substr(at.end));
       return out;
       }
     std::string_view const line_end{edplugin_common::ini_line_end(body)};

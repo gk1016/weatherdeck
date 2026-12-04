@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // weather_menu.cc's drawing is linked in with Dear ImGui (not called here); its check goes to the output
 auto edworld::imgui_check_failed(char const * what, char const * file, int line) noexcept -> void
@@ -77,16 +78,60 @@ namespace
     settings_t s{};
     s.clouds_mode = 2u;
     s.aurora_activity = 5.f;
-    s.aurora_dance = 1.5f;
+    s.clouds_opacity = 0.5f;  // W1.1: aurora_dance and clouds_by_kind are menu rows now
     s.clouds_far_steps = 77u;
-    s.clouds_by_kind = 0u;
+    s.clouds_game_fade = 0u;
     s.snow_bench = 1u;
     s.build_info = 2u;
     weather_set_all(s, weather_presets[3].values);
     check(weather_preset_name(weather_values(s)) == "Storm", "presets: Storm applied to the settings reads back as Storm");
-    check(s.clouds_mode == 2u and s.aurora_activity == 5.f and s.aurora_dance == 1.5f and s.clouds_far_steps == 77u
-            and s.clouds_by_kind == 0u and s.snow_bench == 1u and s.build_info == 2u,
+    check(s.clouds_mode == 2u and s.aurora_activity == 5.f and s.clouds_opacity == 0.5f and s.clouds_far_steps == 77u
+            and s.clouds_game_fade == 0u and s.snow_bench == 1u and s.build_info == 2u,
           "presets: applying one leaves every field that is no menu row as it was");
+    }
+
+  ///\brief W1.1 criterion 6: a step from any value the table allows moves one step in the direction asked, or stays at
+  /// the bound; no integer taken of an unchecked float (1e20), a value outside the row's bounds (6) not pulled to them
+  auto steps() -> void
+    {
+    constexpr auto pi{weather_row_e::physics_intensity};
+    check(weather_step(pi, 6.f, -1, false) == 59.f / 10.f and weather_step(pi, 6.f, 1, false) == 6.f
+            and weather_step(weather_row_e::snow_gain, 6.f, -1, false) == 59.f / 10.f,
+          "steps: 6, over the row's 4 but allowed by the table: down to 5.9, up stays");
+    check(weather_step(pi, 1e20f, -1, false) == 4.f and weather_step(pi, 1e20f, 1, true) == 1e20f,
+          "steps: 1e20 down to the bound (a step too small for it), up stays");
+    check(weather_step(pi, std::nanf(""), 1, false) == 0.f, "steps: NaN to the low bound");
+    bool each{true};
+    for(std::size_t i{}; i != weather_row_count; ++i)
+      {
+      weather_row_t const & r{weather_rows[i]};
+      if(r.toggle)
+        continue;
+      auto const row{static_cast<weather_row_e>(i)};
+      std::vector<float> values;
+      for(std::uint32_t k{}; static_cast<float>(k) <= r.high * static_cast<float>(r.per) + 0.5f; ++k)
+        values.push_back(static_cast<float>(k) / static_cast<float>(r.per));
+      for(float const v: {r.low + 0.003f, r.high - 0.003f, r.high + 0.05f, r.high + 2.f, 6.f, 1e20f})
+        values.push_back(v);
+      for(float const v: values)
+        for(int const direction: {1, -1})
+          for(bool const coarse: {false, true})
+            {
+            float const n{weather_step(row, v, direction, coarse)};
+            float const most{static_cast<float>(coarse ? r.coarse : 1u) / static_cast<float>(r.per) + 1e-4f};
+            bool const at_bound{direction > 0 ? v >= r.high : v <= r.low};
+            bool const ok{std::isfinite(n) and (at_bound ? n == v
+                                                         : (direction > 0 ? n > v : n < v)
+                                                             and (std::fabs(n - v) <= most or n == r.high or n == r.low))};
+            if(not ok)
+              {
+              each = false;
+              std::printf("      %s %g %+d%s: %g\n", std::string{r.key}.c_str(), static_cast<double>(v), direction,
+                          coarse ? " coarse" : "", static_cast<double>(n));
+              }
+            }
+      }
+    check(each, "steps: every row, from its steps, between them, past its bounds: one step in the direction or at the bound");
     }
 
   auto ini_text() -> void
@@ -122,6 +167,9 @@ namespace
           "ini text: a missing key added in the text's own LF");
     check(ini_with_value(lf, "clouds_haze", "0.2") == "; mine\nclouds_haze = 0.2\nclouds_mode = 1\n", "ini text: LF kept");
     check(ini_with_value("", "snow", "0") == "snow = 0\r\n", "ini text: an empty file gets the line in CRLF");
+    check(ini_key_line_text(crlf, "clouds_tint") == "clouds_tint=3" and ini_key_line_text(crlf, "clouds_haze") == ";clouds_haze = 0.05"
+            and ini_key_line_text(crlf, "aurora_gain").empty() and ini_key_line_text(crlf, "snow") == "snow=0",
+          "ini text: a key's line found as the save replaces it (the last setting, else the comment naming it), none: empty");
     check(ini_with_value("clouds_hazed = 1\r\n;clouds_haze_x = 2\r\n", "clouds_haze", "0.1")
             == "clouds_hazed = 1\r\n;clouds_haze_x = 2\r\nclouds_haze = 0.1\r\n",
           "ini text: a key that only starts like it is another key");
@@ -147,11 +195,16 @@ namespace
     using namespace std::string_view_literals;
     std::wstring const ini{dir + L"\\" + plugin_name + L".ini"};
     std::wstring const log{dir + L"\\" + plugin_name + L".log"};
-    DeleteFileW(ini.c_str());
+    // W1.1 criterion 5: an ini whose menu_key is a key the menu reads itself (Enter); the start completes it
+    std::string_view const own_key{"menu_key = 0x0D\r\n"sv};
+    write_whole_file(ini, own_key.data(), own_key.size());
     check(log_open(dir, plugin_name), "ini file: the log opened in the scratch dir");
     start_settings(dir, dir);
+    edplugin_common::log_flush();
+    check(start_fields().menu_key == 0x79u and count_of(file_text(log), "line 1: 'menu_key = 0x0D' cannot be read (") == 1,
+          "menu_key: Enter (0x0D) refused at the read, the line's note logged, F10 kept");
     std::string const made{file_text(ini)};
-    check(count_of(made, "\n;clouds_haze = 0.05\r\n") == 1, "ini file: the start made the ini, clouds_haze a comment");
+    check(count_of(made, "\n;clouds_haze = 0.05\r\n") == 1, "ini file: the start completed the ini, clouds_haze a comment");
 
     std::string_view const names[]{"clouds_haze"sv, "clouds_mode"sv, "build_info"sv};
     check(save_live_settings(names), "ini file: saved");
@@ -217,9 +270,213 @@ namespace
     check(count_of(file_text(log), "menu: ") == 2, "menu: a value from the ini is not taken for the menu's change");
     }
 
+  ///\brief W1.1 criterion 1: the save writes into the file as it is at the save, the key's line only; a key whose line
+  /// the player changed since edworld's last read keeps the file's value, nothing written, the menu's row takes it.
+  /// After menu_publish
+  auto save_fresh(std::wstring const & dir) -> void
+    {
+    std::wstring const ini{dir + L"\\" + plugin_name + L".ini"};
+    std::wstring const log{dir + L"\\" + plugin_name + L".log"};
+    constexpr std::size_t intensity{static_cast<std::size_t>(weather_row_e::physics_intensity)};
+    Sleep(1100);
+    refresh_live_settings();
+    // the player changes another key; the watch has not read it yet when the menu saves
+    std::string const other{ini_with_value(file_text(ini), "clouds_tint", "2.5")};
+    write_whole_file(ini, other.data(), other.size());
+    weather_values_t v{weather_values(settings())};
+    v[intensity] = 1.5f;
+    weather_menu_set(v);
+    weather_menu_commit();
+    check(file_text(ini) == ini_with_value(other, "clouds_physics_intensity", "1.5"),
+          "save: into the file as it is at the save (the player's unread change of another key kept), the key's line only");
+
+    // the player changes the same key; the watch has not read it yet when the menu saves
+    Sleep(1100);
+    refresh_live_settings();
+    std::string const same{ini_with_value(file_text(ini), "clouds_physics_intensity", "3.5")};
+    write_whole_file(ini, same.data(), same.size());
+    v = weather_values(settings());
+    v[intensity] = 0.5f;
+    weather_menu_set(v);
+    weather_menu_commit();
+    edplugin_common::log_flush();
+    check(file_text(ini) == same, "save: a key whose line the player changed since the last read: nothing written");
+    check(settings().clouds_physics_intensity == 3.5f and weather_values(settings())[intensity] == 3.5f,
+          "save: the file's value wins, the menu's row takes it");
+    check(count_of(file_text(log), "settings: clouds_physics_intensity changed in ") == 1, "save: the player's change kept, logged");
+    }
+
+  // the keys as the test holds them (weather_menu_test_keys): a key's being down by its virtual key, the game's window
+  // in front, and how many times the menu read a key
+  std::array<bool, 256> held{};
+  bool front{true};
+  int reads{};
+
+  auto test_down(int virtual_key) noexcept -> bool
+    {
+    ++reads;
+    return held[static_cast<std::size_t>(virtual_key) & 0xffu];
+    }
+
+  auto test_front() noexcept -> bool { return front; }
+
+  constexpr std::size_t vk_f10{0x79u}, vk_down{0x28u}, vk_right{0x27u};
+
+  std::uint64_t frame_now{100u};
+  std::uint64_t ms_now{1'000'000u};
+
+  ///\brief the menu's next frame (build_info_after's count one more), `ms` later, the keys as `held`
+  auto next_frame(std::uint64_t ms = 16u) -> void
+    {
+    ms_now += ms;
+    weather_menu_input(++frame_now, ms_now);
+    }
+
+  ///\brief a key down for a frame, then up for one
+  auto tap(std::size_t vk) -> void
+    {
+    held[vk] = true;
+    next_frame();
+    held[vk] = false;
+    next_frame();
+    }
+
+  auto intensity() -> float { return settings().clouds_physics_intensity; }
+
+  ///\brief W1.1 criterion 3: the keys read once a frame of build_info_after's count: a second call with the same
+  /// count reads nothing, a skipped count only reads the keys later (a held key no new press). The menu is left open
+  /// on clouds_physics_intensity. After save_fresh (the settings started)
+  auto frames() -> void
+    {
+    weather_menu_test_keys({test_down, test_front});
+    tap(vk_f10);
+    check(weather_menu_open(), "frames: menu_key (F10) opens the menu");
+    tap(vk_down);  // line 1: clouds_physics_intensity
+    float const v0{intensity()};
+    held[vk_right] = true;
+    next_frame();
+    float const v1{intensity()};
+    check(v1 == weather_step(weather_row_e::physics_intensity, v0, 1, false), "frames: Right pressed: one step");
+    int const before{reads};
+    weather_menu_input(frame_now, ms_now + 1000u);  // the same frame again, past the repeat's time
+    check(reads == before and intensity() == v1, "frames: a second call in the same frame reads no key and changes nothing");
+    ++frame_now;  // a frame skipped, Right still held, before the repeat's time
+    next_frame();
+    check(reads > before and intensity() == v1, "frames: after a skipped frame a held key is no new press");
+    held[vk_right] = false;
+    ++frame_now;
+    next_frame();
+    held[vk_right] = true;
+    ++frame_now;
+    next_frame();
+    check(intensity() == weather_step(weather_row_e::physics_intensity, v1, 1, false),
+          "frames: released and pressed again across skipped frames: one more step");
+    held[vk_right] = false;
+    next_frame();
+    }
+
+  // the menu's writer as the test holds it (weather_menu_test_writer): failing while `write_fails`, else the real one
+  bool write_fails{true};
+  int writes{};
+  bool wrote_intensity{};  ///< the last write named clouds_physics_intensity
+
+  auto test_writer(std::span<std::string_view const> names, bool say) noexcept -> bool
+    {
+    ++writes;
+    wrote_intensity = false;
+    for(std::string_view const n: names)
+      wrote_intensity = wrote_intensity or n == "clouds_physics_intensity";
+    if(not write_fails)
+      return save_live_settings(names, say);
+    if(say)
+      log_line("test: the ini could not be written");
+    return false;
+    }
+
+  ///\brief W1.1 criterion 4: a failed write leaves the row unsaved, written again at the next commit and at the menu's
+  /// closing, one log line a run of failures. After frames (the menu open on clouds_physics_intensity)
+  auto failed_save(std::wstring const & dir) -> void
+    {
+    std::wstring const ini{dir + L"\\" + plugin_name + L".ini"};
+    std::wstring const log{dir + L"\\" + plugin_name + L".log"};
+    weather_menu_test_writer(test_writer);
+    auto const said{[&]
+                      {
+                        edplugin_common::log_flush();
+                        return count_of(file_text(log), "test: the ini could not be written");
+                      }};
+    std::string const before{file_text(ini)};
+    tap(vk_right);  // committed at the release: the write fails
+    check(writes == 1 and wrote_intensity and said() == 1, "failed save: written at the commit, failed, logged");
+    tap(vk_right);
+    check(writes == 2 and wrote_intensity and said() == 1, "failed save: the row still unsaved, written again at the next commit, not logged again");
+    tap(vk_f10);  // closed
+    check(not weather_menu_open() and writes == 3 and wrote_intensity and said() == 1, "failed save: written again at the menu's closing");
+    check(file_text(ini) == before, "failed save: the ini as it was");
+    write_fails = false;
+    tap(vk_f10);
+    tap(vk_f10);  // opened and closed: the unsaved row written now
+    check(writes == 4 and wrote_intensity, "failed save: written again at the next closing");
+    std::string const value{std::format("{:g}", static_cast<double>(intensity()))};
+    check(file_text(ini) == ini_with_value(before, "clouds_physics_intensity", value), "failed save: the ini has the row's value");
+    tap(vk_f10);
+    tap(vk_f10);
+    check(writes == 4, "failed save: once written, nothing more to write at the closing");
+    write_fails = true;
+    tap(vk_f10);
+    tap(vk_down);  // to clouds_weather... back to intensity below
+    held[0x26u] = true;  // Up
+    next_frame();
+    held[0x26u] = false;
+    next_frame();
+    tap(vk_right);
+    check(writes == 5 and said() == 2, "failed save: a new run of failures logged again, once");
+    write_fails = false;
+    tap(vk_f10);
+    check(writes == 6, "failed save: written at the closing");
+    weather_menu_test_writer(nullptr);
+    }
+
+  ///\brief W1.1 criterion 7: a key held as the game's window comes back to the front is no press, nor a repeat, until it
+  /// has been up. After failed_save (the menu closed, its line clouds_physics_intensity)
+  auto focus() -> void
+    {
+    constexpr std::size_t vk_left{0x25u};
+    tap(vk_f10);
+    check(weather_menu_open(), "focus: the menu open");
+    float const v0{intensity()};
+    front = false;
+    next_frame();
+    held[vk_left] = true;  // pressed while another window is in front
+    next_frame();
+    front = true;
+    next_frame();
+    check(intensity() == v0, "focus: a key held as the game's window comes back is no press");
+    next_frame(1000u);
+    check(intensity() == v0, "focus: nor a repeat while it stays held");
+    held[vk_left] = false;
+    next_frame();
+    held[vk_left] = true;
+    next_frame();
+    check(intensity() == weather_step(weather_row_e::physics_intensity, v0, -1, false), "focus: up, then down again: a press");
+    held[vk_left] = false;
+    next_frame();
+    front = false;
+    next_frame();
+    held[vk_f10] = true;
+    front = true;
+    next_frame();
+    check(weather_menu_open(), "focus: menu_key held as the game's window comes back does not close the menu");
+    held[vk_f10] = false;
+    next_frame();
+    tap(vk_f10);
+    check(not weather_menu_open(), "focus: menu_key pressed after: closed");
+    }
+
   ///\brief every menu row a live setting of the group Clouds in the table, and the menu's lines made from them
   auto rows() -> void
     {
+    using namespace std::string_view_literals;
     std::array<std::string_view, weather_row_count> ranges{};
     bool live{true};
     for(std::size_t i{}; i != weather_row_count; ++i)
@@ -243,12 +500,29 @@ namespace
     check(std::string_view{closed_preset.lines[4].value.data()} == "0.20" and closed_preset.lines[4].changed
             and closed_preset.lines[4].label == "clouds_haze" and closed_preset.lines[4].range == ranges[3],
           "view: a number's line: its key, its value, changed since opening, its range");
-    check(std::string_view{closed_preset.lines[9].value.data()} == "off" and std::string_view{closed_preset.lines[7].value.data()} == "on"
-            and not closed_preset.lines[7].changed,
+    // a row's line: 1 + its index (line 0 the preset's)
+    constexpr std::size_t snow_line{1u + static_cast<std::size_t>(weather_row_e::snow)};
+    constexpr std::size_t aurora_line{1u + static_cast<std::size_t>(weather_row_e::aurora)};
+    check(std::string_view{closed_preset.lines[snow_line].value.data()} == "off"
+            and std::string_view{closed_preset.lines[aurora_line].value.data()} == "on" and not closed_preset.lines[aurora_line].changed,
           "view: a switch's line says on or off");
+    // W1.1: the four live rows added
+    bool added{true};
+    for(std::string_view const key: {"clouds_by_kind"sv, "clouds_lumps_by_layer"sv, "aurora_dance"sv, "aurora_flicker"sv})
+      {
+      bool found{};
+      for(std::size_t i{}; i != weather_row_count; ++i)
+        found = found or (weather_rows[i].key == key and closed_preset.lines[i + 1u].label == key);
+      added = added and found;
+      }
+    check(added, "rows: clouds_by_kind, clouds_lumps_by_layer, aurora_dance, aurora_flicker are menu lines");
     menu_view_t const picking{make_menu_view(weather_physical, weather_physical, 0u, 3u, "F10", ranges)};
-    check(std::string_view{picking.lines[0].value.data()} == "< Storm >" and picking.lines[0].range == "Enter applies it (now Physical)",
+    check(std::string_view{picking.lines[0].value.data()} == "< Storm >" and menu_line_range(picking, 0u) == "Enter applies it (now Physical)",
           "view: on the preset's line the preset picked, Enter to apply it");
+    menu_view_t const copied{picking};  // W1.1 criterion 8: the note is the view's own, a copy has its own
+    check(menu_line_range(copied, 0u) == "Enter applies it (now Physical)"
+            and menu_line_range(copied, 0u).data() == copied.preset_note.data(),
+          "view: a copy of the view shows its own note");
     }
 
   auto keys() -> void
@@ -259,6 +533,11 @@ namespace
     check(round_trip, "menu_key: every code 0x01..0xFE written by its name reads back as itself");
     check(menu_key_name(0x79u) == "F10" and menu_key_name(0x2Du) == "INSERT" and menu_key_name(0x1Bu) == "0x1B",
           "menu_key: F10, INSERT, a code without a name as 0x1B");
+    bool refused{true};
+    for(std::uint32_t const code: {0x26u, 0x28u, 0x25u, 0x27u, 0x0Du, 0x08u, 0x10u, 0xA0u, 0xA1u})
+      refused = refused and not menu_key_usable(code);
+    check(refused and menu_key_usable(0x79u) and menu_key_usable(0x2Du) and menu_key_usable(0x41u),
+          "menu_key: Up, Down, Left, Right, Enter, Backspace and Shift refused, F10, INSERT, A taken");
     check(menu_key_of("F10 ") == 0x79u and not menu_key_of("F10x") and not menu_key_of("ctrl"), "menu_key: a name read, a wrong one refused");
     }
   }  // namespace
@@ -274,6 +553,7 @@ auto main(int argc, char ** argv) -> int
   presets();
   keys();
   rows();
+  steps();
   ini_text();
   CreateDirectoryA(argv[1], nullptr);
   wchar_t full[MAX_PATH]{};
@@ -281,6 +561,11 @@ auto main(int argc, char ** argv) -> int
   GetFullPathNameW(std::wstring(scratch.begin(), scratch.end()).c_str(), MAX_PATH, full, nullptr);
   ini_file(full);
   menu_publish(full);
+  save_fresh(full);
+  frames();
+  failed_save(full);
+  focus();
+  weather_menu_test_keys({nullptr, nullptr});
   std::printf(failures ? "FAILED (%d failure(s))\n" : "PASSED (%d failure(s))\n", failures);
   return failures ? 1 : 0;
   }

@@ -20,8 +20,12 @@ namespace edworld
     haze,
     tint,
     size_var,
+    by_kind,
+    lumps_by_layer,
     aurora,
     aurora_gain,
+    aurora_dance,
+    aurora_flicker,
     snow,
     snow_gain,
     count
@@ -48,8 +52,12 @@ namespace edworld
     {"clouds_haze", false, 0.f, 0.5f, 100u, 5u},
     {"clouds_tint", false, 0.f, 3.f, 10u, 5u},
     {"clouds_size_var", false, 0.f, 0.9f, 20u, 4u},
+    {"clouds_by_kind", true, 0.f, 1.f, 1u, 1u},
+    {"clouds_lumps_by_layer", true, 0.f, 1.f, 1u, 1u},
     {"aurora", true, 0.f, 1.f, 1u, 1u},
     {"aurora_gain", false, 0.f, 3.f, 10u, 5u},
+    {"aurora_dance", false, 0.f, 2.f, 10u, 5u},
+    {"aurora_flicker", true, 0.f, 1.f, 1u, 1u},
     {"snow", true, 0.f, 1.f, 1u, 1u},
     {"snow_gain", false, 0.f, 4.f, 10u, 5u},
   }};
@@ -70,7 +78,7 @@ namespace edworld
     };
 
   ///\brief the table's defaults (runtime.h settings_t), the rows' order
-  inline constexpr weather_values_t weather_physical{1.f, 1.f, 1.f, 0.05f, 1.f, 0.25f, 1.f, 1.f, 1.f, 1.f};
+  inline constexpr weather_values_t weather_physical{1.f, 1.f, 1.f, 0.05f, 1.f, 0.25f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
 
   namespace detail
     {
@@ -130,17 +138,28 @@ namespace edworld
     return p ? weather_presets[*p].name : weather_custom;
     }
 
-  ///\brief `value` of `row` one step on (`direction` +1 or -1; `coarse`: the row's coarse step): a switch flips, a
-  /// number moves to the next whole step and is held to the row's bounds
+  ///\brief `value` of `row` one step on (`direction` +1 or -1; `coarse`: the row's coarse step): a switch flips; a
+  /// number moves to the next whole step in the direction, held to the row's bounds when it passes one. A value the
+  /// table allows outside the row's bounds (clouds_physics_intensity 6) moves a step towards them, or to the bound when
+  /// it is too large for a step to tell (1e20), and stays as it is asked away from them; a value at a bound stays when
+  /// asked past it. The value is compared in float with the bounds before a whole number is taken of it (no NaN, no
+  /// float too large for an integer)
   [[nodiscard]]
   constexpr auto weather_step(weather_row_e row, float value, int direction, bool coarse) noexcept -> float
     {
     weather_row_t const & r{weather_row(row)};
     if(r.toggle)
       return value > 0.5f ? 0.f : 1.f;
+    if(value != value)  // NaN
+      return r.low;
+    if((direction > 0 and value >= r.high) or (direction < 0 and value <= r.low))
+      return value;
     float const per{static_cast<float>(r.per)};
-    // the step it is on (a value from the ini between two steps: the next one in the direction)
     float const at{value * per};
+    // far outside the bounds (every row's bounds are at most a few hundred steps): the bound it is asked towards
+    if(detail::weather_abs(at) >= 1e6f)
+      return direction > 0 ? r.low : r.high;
+    // the step it is on (a value from the ini between two steps: the next one in the direction)
     auto const whole{static_cast<std::int64_t>(at + (at >= 0.f ? 0.5f : -0.5f))};
     std::int64_t const off{static_cast<std::int64_t>(direction) * static_cast<std::int64_t>(coarse ? r.coarse : 1u)};
     std::int64_t steps{whole + off};
@@ -148,9 +167,13 @@ namespace edworld
       steps = whole + off - 1;
     else if(direction < 0 and static_cast<float>(whole) < at - 0.01f)
       steps = whole + off + 1;
+    // held to the bound it passes in the direction; one outside the bounds moved towards them is not pulled to the other
     float const low_steps{r.low * per}, high_steps{r.high * per};
     float s{static_cast<float>(steps)};
-    s = s < low_steps ? low_steps : s > high_steps ? high_steps : s;
+    if(direction > 0 and s > high_steps)
+      s = high_steps;
+    else if(direction < 0 and s < low_steps)
+      s = low_steps;
     return s / per;
     }
 
@@ -163,4 +186,8 @@ namespace edworld
   static_assert(weather_step(weather_row_e::cyclones, 1.f, 1, false) == 0.f);
   static_assert(weather_step(weather_row_e::haze, 0.123f, 1, false) == 13.f / 100.f);
   static_assert(weather_step(weather_row_e::haze, 0.127f, -1, false) == 12.f / 100.f);
+  static_assert(weather_step(weather_row_e::physics_intensity, 6.f, -1, false) == 59.f / 10.f);
+  static_assert(weather_step(weather_row_e::physics_intensity, 6.f, 1, false) == 6.f);
+  static_assert(weather_step(weather_row_e::physics_intensity, 1e20f, -1, false) == 4.f);
+  static_assert(weather_step(weather_row_e::physics_intensity, 1e20f, 1, true) == 1e20f);
   }  // namespace edworld

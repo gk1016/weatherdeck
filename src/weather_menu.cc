@@ -2,7 +2,7 @@
 // Everything here runs on the render thread, the thread that reads the ini again (refresh_live_settings) and so the
 // one that may publish the live settings.
 //
-// The keys: GetAsyncKeyState once a frame (build_info_after, at the frame's first draw to the back buffer), only while
+// The keys: GetAsyncKeyState once a frame (build_info_after's own count of the frames), only while
 // the game's own window is in front; a press is the key's going down since the last frame (edge), Up/Down/Left/Right
 // repeat while held. menu_key opens and closes; Up/Down pick a line; Left/Right change it (Shift: the coarse step) or,
 // on the preset's line, pick a preset; Enter applies the preset picked or flips a switch; Backspace puts the line (on
@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -63,9 +64,32 @@ namespace edworld
       weather_values_t at_open{};
       bool pending{};  ///< a change by Left/Right not yet committed
       std::array<key_state_t, key_count> keys{};
+      std::uint64_t frame{};  ///< build_info_after's count at the last read of the keys
+      bool polled{};          ///< the keys read once at least (`frame` set)
+      std::array<bool, weather_row_count> unsaved{};  ///< rows whose write to the ini failed: written at the next commit
+      bool failing{};                                 ///< the last write failed (its run of failures said once)
+      bool away{};                                    ///< the game's window not in front at the last read
       };
 
     menu_state_t m;
+
+    auto windows_down(int virtual_key) noexcept -> bool { return (GetAsyncKeyState(virtual_key) & 0x8000) != 0; }
+
+    auto game_in_front() noexcept -> bool;
+
+    weather_menu_keys_t keys_read{windows_down, game_in_front};
+
+    auto save_writer(std::span<std::string_view const> names, bool say) noexcept -> bool { return save_live_settings(names, say); }
+
+    weather_menu_writer_t writer{save_writer};
+
+    auto any_unsaved() noexcept -> bool
+      {
+      for(bool const u: m.unsaved)
+        if(u)
+          return true;
+      return false;
+      }
 
     ///\brief the menu's own guard: a fault in its keys or its drawing (or a C++ exception) is logged and turns the
     /// menu off for the session, the version's line and the game's picture go on (build_info_guard, around it, sees
@@ -92,19 +116,21 @@ namespace edworld
       return front and process == GetCurrentProcessId();
       }
 
+    ///\brief a change by Left/Right, or a row whose write failed, committed (and written again)
     auto commit_pending() -> void
       {
-      if(not m.pending)
+      if(not m.pending and not any_unsaved())
         return;
       m.pending = false;
       weather_menu_commit();
       }
 
-    ///\brief every key taken as up: none fires on the next frame for having been held
-    auto keys_up() noexcept -> void
+    ///\brief every key taken as held, never repeating, while the game's window is not in front: a key down when it comes
+    /// back is no press (nor a repeat) until it has been up
+    auto keys_held() noexcept -> void
       {
       for(key_state_t & k: m.keys)
-        k = key_state_t{};
+        k = key_state_t{true, std::numeric_limits<std::uint64_t>::max()};
       }
 
     auto open_menu() -> void
@@ -147,38 +173,60 @@ namespace edworld
     std::array<std::string_view, weather_row_count> names{};
     std::size_t count{};
     for(std::size_t i{}; i != weather_row_count; ++i)
+      {
       if(now[i] != m.committed[i])
         {
         log_line("menu: {} {:g}", weather_rows[i].key, static_cast<double>(now[i]));
-        names[count++] = weather_rows[i].key;
+        m.unsaved[i] = true;
         }
+      if(m.unsaved[i])
+        names[count++] = weather_rows[i].key;
+      }
     m.committed = now;
-    if(count != 0u)
-      (void)save_live_settings(std::span<std::string_view const>{names.data(), count});
+    if(count == 0u)
+      return;
+    // a failed write leaves its rows unsaved, written again at the next commit; only the first of a run is logged
+    if(writer(std::span<std::string_view const>{names.data(), count}, not m.failing))
+      {
+      m.unsaved = {};
+      m.failing = false;
+      }
+    else
+      m.failing = true;
     }
+
+  auto weather_menu_test_writer(weather_menu_writer_t w) noexcept -> void { writer = w ? w : save_writer; }
 
   namespace
     {
-    auto input(std::uint64_t now_ms) -> void
+    auto input(std::uint64_t frame, std::uint64_t now_ms) -> void
       {
       settings_t const & start{start_fields()};
       if(start.menu == 0u)
         return;
+      // once a frame of build_info_after's own count: a second call in the same frame reads nothing
+      if(m.polled and frame == m.frame)
+        return;
+      m.polled = true;
+      m.frame = frame;
       follow_reads();
-      if(not game_in_front())
+      if(not keys_read.in_front())
         {
-        commit_pending();
-        keys_up();
+        // committed once as the game's window goes to the back (a failed write is not tried every frame meanwhile)
+        if(not m.away)
+          commit_pending();
+        m.away = true;
+        keys_held();
         return;
         }
+      m.away = false;
       // pressed: gone down since the last frame (edge), or held past the repeat's time (`repeat`)
       std::array<bool, key_count> pressed{}, repeat{};
       for(std::size_t i{}; i != key_count; ++i)
         {
         key_state_t & k{m.keys[i]};
         // closed: only menu_key read, the others taken as up
-        bool const down{(i == 0u or m.open)
-                        and (GetAsyncKeyState(static_cast<int>(i == 0u ? start.menu_key : fixed_codes[i])) & 0x8000) != 0};
+        bool const down{(i == 0u or m.open) and keys_read.down(static_cast<int>(i == 0u ? start.menu_key : fixed_codes[i]))};
         if(down and not k.down)
           {
           pressed[i] = true;
@@ -209,7 +257,7 @@ namespace edworld
         if(m.selected == 0u)
           m.pick = weather_preset_of(weather_values(settings())).value_or(m.pick);
         }
-      bool const shift{(GetAsyncKeyState(vk_shift) & 0x8000) != 0};
+      bool const shift{keys_read.down(vk_shift)};
       int const direction{(key(key_e::right) ? 1 : 0) - (key(key_e::left) ? 1 : 0)};
       weather_values_t v{weather_values(settings())};
       if(direction != 0)
@@ -286,9 +334,15 @@ namespace edworld
       }
     }  // namespace
 
-  auto weather_menu_input(std::uint64_t now_ms) noexcept -> void
+  auto weather_menu_input(std::uint64_t frame, std::uint64_t now_ms) noexcept -> void
     {
-    (void)menu_guard.run([&] { input(now_ms); }, after_fault);
+    (void)menu_guard.run([&] { input(frame, now_ms); }, after_fault);
+    }
+
+  auto weather_menu_test_keys(weather_menu_keys_t keys) noexcept -> void
+    {
+    keys_read.down = keys.down ? keys.down : windows_down;
+    keys_read.in_front = keys.in_front ? keys.in_front : game_in_front;
     }
 
   auto weather_menu_open() noexcept -> bool { return m.open and not menu_guard.broken(); }

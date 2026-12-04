@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -119,6 +120,30 @@ namespace edworld
   static_assert(menu_key_of("k") == 0x4Bu and menu_key_of("7") == 0x37u and menu_key_of("numpad5") == 0x65u);
   static_assert(menu_key_of("Insert") == 0x2Du and not menu_key_of("CTRL"));
 
+  ///\brief whether `code` can be menu_key: not a key the open menu reads itself (Up, Down, Left, Right, Enter,
+  /// Backspace, either Shift); settings_log.cc refuses the others at the read, the line's note logged, F10 kept
+  [[nodiscard]]
+  constexpr auto menu_key_usable(std::uint32_t code) noexcept -> bool
+    {
+    switch(code)
+      {
+      case 0x25u:  // VK_LEFT
+      case 0x26u:  // VK_UP
+      case 0x27u:  // VK_RIGHT
+      case 0x28u:  // VK_DOWN
+      case 0x0Du:  // VK_RETURN
+      case 0x08u:  // VK_BACK
+      case 0x10u:  // VK_SHIFT
+      case 0xA0u:  // VK_LSHIFT
+      case 0xA1u:  // VK_RSHIFT
+        return false;
+      default:
+        return true;
+      }
+    }
+
+  static_assert(menu_key_usable(0x79u) and not menu_key_usable(0x0Du) and not menu_key_usable(0x10u));
+
   ///\brief menu_key's value as the ini writes it: its name when it has one (menu_key_of takes it back), else 0xNN
   [[nodiscard]]
   inline auto menu_key_name(std::uint32_t code) -> std::string
@@ -147,8 +172,12 @@ namespace edworld
       case weather_row_e::haze: return s.clouds_haze;
       case weather_row_e::tint: return s.clouds_tint;
       case weather_row_e::size_var: return s.clouds_size_var;
+      case weather_row_e::by_kind: return static_cast<float>(s.clouds_by_kind);
+      case weather_row_e::lumps_by_layer: return static_cast<float>(s.clouds_lumps_by_layer);
       case weather_row_e::aurora: return static_cast<float>(s.aurora);
       case weather_row_e::aurora_gain: return s.aurora_gain;
+      case weather_row_e::aurora_dance: return s.aurora_dance;
+      case weather_row_e::aurora_flicker: return static_cast<float>(s.aurora_flicker);
       case weather_row_e::snow: return static_cast<float>(s.snow);
       case weather_row_e::snow_gain: return s.snow_gain;
       case weather_row_e::count: break;
@@ -168,8 +197,12 @@ namespace edworld
       case weather_row_e::haze: s.clouds_haze = v; break;
       case weather_row_e::tint: s.clouds_tint = v; break;
       case weather_row_e::size_var: s.clouds_size_var = v; break;
+      case weather_row_e::by_kind: s.clouds_by_kind = on; break;
+      case weather_row_e::lumps_by_layer: s.clouds_lumps_by_layer = on; break;
       case weather_row_e::aurora: s.aurora = on; break;
       case weather_row_e::aurora_gain: s.aurora_gain = v; break;
+      case weather_row_e::aurora_dance: s.aurora_dance = v; break;
+      case weather_row_e::aurora_flicker: s.aurora_flicker = on; break;
       case weather_row_e::snow: s.snow = on; break;
       case weather_row_e::snow_gain: s.snow_gain = v; break;
       case weather_row_e::count: break;
@@ -200,11 +233,27 @@ namespace edworld
   /// publish_menu_settings (held to the ranges; settings() and settings_generation() change)
   auto weather_menu_set(weather_values_t const & values) -> void;
   ///\brief each row changed since the menu's last commit (or the last read of the ini) logged, `menu: <key> <value>`,
-  /// and written back to the ini (save_live_settings), all in one write
+  /// and written back to the ini (save_live_settings), all in one write. A row whose write failed stays unsaved and is
+  /// written again at the next commit (and at the menu's closing); a run of failures logs its first only
   auto weather_menu_commit() -> void;
+  ///\brief how the menu writes its rows to the ini: save_live_settings unless test/weather_test.cc puts its own here
+  /// (nullptr: save_live_settings again)
+  using weather_menu_writer_t = auto (*)(std::span<std::string_view const> names, bool say) noexcept -> bool;
+  auto weather_menu_test_writer(weather_menu_writer_t writer) noexcept -> void;
   ///\brief once a frame (build_info_after): the keys read while the game's window is in front, and acted on; nothing
-  /// with menu = 0. Under the menu's own guard: a fault turns the menu off for the session, logged
-  auto weather_menu_input(std::uint64_t now_ms) noexcept -> void;
+  /// with menu = 0. `frame` is build_info_after's own count of the frames: a second call with the same count does
+  /// nothing (no key read), a count that skips one reads the keys as they are then. Under the menu's own guard: a
+  /// fault turns the menu off for the session, logged
+  auto weather_menu_input(std::uint64_t frame, std::uint64_t now_ms) noexcept -> void;
+  ///\brief how the menu reads a key's being down and whether the game's window is in front: Windows'
+  /// (GetAsyncKeyState, GetForegroundWindow) unless test/weather_test.cc puts its own here
+  struct weather_menu_keys_t
+    {
+    auto (*down)(int virtual_key) noexcept -> bool;
+    auto (*in_front)() noexcept -> bool;
+    };
+  ///\brief the test's keys (weather_test), or with nullptr members Windows' again
+  auto weather_menu_test_keys(weather_menu_keys_t keys) noexcept -> void;
   ///\brief whether the menu shows (never after a fault in it)
   [[nodiscard]]
   auto weather_menu_open() noexcept -> bool;

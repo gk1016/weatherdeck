@@ -477,7 +477,7 @@ namespace
     }
 
   constexpr UINT menu_width{640u};
-  constexpr UINT menu_height{360u};
+  constexpr UINT menu_height{480u};  // W1.1: 14 rows (the menu's box fits)
 
   ///\brief the weather menu (src/weather_menu_draw.h) as the game gets it: Dear ImGui's D3D11 backend with edworld's
   /// shaders, the list's font, the text size of build_info_after for this height, over a sky-like gradient; the menu
