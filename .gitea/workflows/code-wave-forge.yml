@@ -173,6 +173,7 @@ jobs:
             git config user.name | Out-Null; if ($LASTEXITCODE -ne 0) { git config user.name gk1016 }
             git config user.email | Out-Null; if ($LASTEXITCODE -ne 0) { git config user.email 44751853+gk1016@users.noreply.github.com }
             git config credential.helper ''
+          git config core.fileMode false  # the wave's own chmod +x of tools/forge.sh must never count as a local edit (it blocked checkout -B main)
             $dirty = @(git status --porcelain --untracked-files=no | Where-Object { $_ -and $_ -notmatch $c.DIRTY_IGNORE })
             if ($dirty.Count) { Fail "checkout has tracked edits; a human left work here:`n$($dirty -join "`n")" }
             git -c "http.extraHeader=Authorization: basic $auth" fetch -q "$($c.FORGE)/$env:FORGE_REPO.git" main
