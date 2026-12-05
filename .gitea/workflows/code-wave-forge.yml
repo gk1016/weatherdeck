@@ -177,8 +177,8 @@ jobs:
             if ($dirty.Count) { Fail "checkout has tracked edits; a human left work here:`n$($dirty -join "`n")" }
             git -c "http.extraHeader=Authorization: basic $auth" fetch -q "$($c.FORGE)/$env:FORGE_REPO.git" main
             if ($LASTEXITCODE -ne 0) { Fail 'fetch of main from the forge failed' }
-            git checkout -q main; if ($LASTEXITCODE -ne 0) { Fail 'git checkout main failed' }
-            git -c core.safecrlf=false merge -q --ff-only FETCH_HEAD; if ($LASTEXITCODE -ne 0) { Fail 'ff-merge of forge main failed (local main diverged)' }
+            # Local main is reset to forge main: a local-only commit never reaches a wave branch.
+            git checkout -q -B main FETCH_HEAD; if ($LASTEXITCODE -ne 0) { Fail 'git checkout -B main (forge main) failed' }
             $slug = [IO.Path]::GetFileNameWithoutExtension($env:ARG) -replace '^\d{4}-\d{2}-\d{2}-', ''
             $branch = "code/$slug"
             $helper = Join-Path $co 'tools\forge.ps1'
@@ -188,7 +188,8 @@ jobs:
             $ex = "$(powershell -NoProfile -ExecutionPolicy Bypass -File $helper branch-exists $branch 2>&1 | Select-Object -Last 1)".Trim()
             if ($ex -eq 'yes') { Fail "$branch already exists on the forge; finish or delete it first" }
             if ($ex -ne 'no') { Fail "forge branch check failed: $ex" }
-            git checkout -q -b $branch; if ($LASTEXITCODE -ne 0) { Fail "git checkout -b $branch failed" }
+            # -B: a local $branch with no forge counterpart (left by a cancelled run) is recreated from forge main.
+            git checkout -q -B $branch FETCH_HEAD; if ($LASTEXITCODE -ne 0) { Fail "git checkout -B $branch (forge main) failed" }
             $sib = ''; if ("$($c.SIBLINGS)".Trim()) { $sib = " Sibling checkouts the build needs: $($c.SIBLINGS)." }
             $prompt = @(
               "You are Claude Code running headless on the EVO-X2 (Windows, the sole build host), in $co on branch $branch (cut from main just now). There is nobody at the keyboard. This wave was started from the forge ($($c.FORGE)), not GitHub. This checkout is yours alone; never touch any other checkout of this repo on this machine.$sib",
