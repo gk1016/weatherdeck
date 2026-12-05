@@ -9,8 +9,16 @@
 #   tools/forge.sh pr --title <t> --body-file <f> --head <branch> [--base main]
 #                                                         opens a PR (draft = 'WIP: ' title prefix,
 #                                                         Gitea's draft form); prints PR_URL=<url>
+#   tools/forge.sh decide "<text>"                        Graham has to decide something: posts
+#                                                         "[<repo>] Decide: <text>" on the lane issue,
+#                                                         labels it needs-graham, then sends the same
+#                                                         line to Discord. Comment first, label second.
 # Env: FORGE (default https://git.tacops.io), FORGE_REPO (default: from the
 # `forge` remote's URL), FORGE_TOKEN (required).
+# decide only: LANE_ISSUE (default: .gitea/forge-lane.env, then 1); the webhook in
+# DISCORD_WEBHOOK or HOOK (a wave has HOOK; never printed); the issue calls use
+# FORGE_ISSUE_TOKEN, else the run's ACTIONS_RUNTIME_TOKEN, else FORGE_TOKEN (a
+# wave's FORGE_TOKEN is write:repository only: 403 on issues; the run token can).
 set -euo pipefail
 FORGE="${FORGE:-https://git.tacops.io}"; FORGE="${FORGE%/}"
 if [ -z "${FORGE_REPO:-}" ]; then
@@ -19,7 +27,8 @@ if [ -z "${FORGE_REPO:-}" ]; then
 fi
 [ -n "${FORGE_TOKEN:-}" ] || { echo "FORGE_TOKEN is not set (only a forge code-wave run has it)" >&2; exit 2; }
 API="$FORGE/api/v1/repos/$FORGE_REPO"
-hide() { sed -e "s#${FORGE_TOKEN}#***#g"; }
+ITOKEN="${FORGE_ISSUE_TOKEN:-${ACTIONS_RUNTIME_TOKEN:-$FORGE_TOKEN}}"
+hide() { sed -e "s#${FORGE_TOKEN}#***#g" -e "s#${ITOKEN}#***#g"; }
 op="${1:-}"; shift || true
 case "$op" in
   push)
@@ -60,5 +69,36 @@ case "$op" in
     url=$(printf '%s' "$json" | python3 -c 'import sys,json;print(json.load(sys.stdin)["html_url"])')
     echo "PR_URL=$url"
     ;;
-  *) echo "usage: forge.sh push|branch-exists|pr ..." >&2; exit 2 ;;
+  decide)
+    text=$(printf '%s' "$*" | tr '\r\n' '  ' | cut -c1-1800)
+    [ -n "$(printf '%s' "$text" | tr -d '[:space:]')" ] || { echo 'decide: no text (forge.sh decide "<what Graham has to decide>")' >&2; exit 2; }
+    issue="${LANE_ISSUE:-}"
+    [ -n "$issue" ] || issue=$(sed -n -E 's/^LANE_ISSUE=([0-9]+).*/\1/p' .gitea/forge-lane.env 2>/dev/null | tail -n1 || true)
+    case "$issue" in ''|*[!0-9]*) issue=1 ;; esac
+    line="[${FORGE_REPO#*/}] Decide: $text"
+    js() { python3 -c 'import sys,json;print(json.dumps(json.loads(sys.argv[1]) if sys.argv[1][:1] in "{[" else {sys.argv[1]:sys.argv[2]}))' "$@"; }
+    # $1 method, $2 path under the repo API, stdin = JSON body; prints the response, fails on non-2xx
+    icall() {
+      local resp code
+      resp=$(curl -sS -w '\n%{http_code}' -X "$1" -H "Authorization: token $ITOKEN" -H 'Content-Type: application/json' -d @- "$API/$2")
+      code=$(printf '%s' "$resp" | tail -n1)
+      case "$code" in 2*) printf '%s' "$resp" | sed '$d' ;; *) echo "decide: forge $1 $2 failed (HTTP $code): $(printf '%s' "$resp" | sed '$d' | head -c 200 | hide)" >&2; return 1 ;; esac
+    }
+    js body "$line" | icall POST "issues/$issue/comments" > /dev/null || exit 1
+    echo "forge: Decide line on #$issue"
+    # the label by id (created if the repo has none: forge repos are born without it)
+    lid=$(curl -sS -H "Authorization: token $ITOKEN" "$API/labels?limit=100" | python3 -c 'import sys,json
+try: print(next((l["id"] for l in json.load(sys.stdin) if l.get("name") == "needs-graham"), ""))
+except Exception: print("")')
+    [ -n "$lid" ] || lid=$(js '{"name":"needs-graham","color":"#b60205","description":"Waiting on Graham"}' | icall POST labels | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])') || lid=""
+    lab=0
+    if [ -n "$lid" ] && js "{\"labels\":[$lid]}" | icall POST "issues/$issue/labels" > /dev/null; then echo "forge: #$issue labelled needs-graham"; else echo "decide: needs-graham not set on #$issue" >&2; lab=1; fi
+    hook="${DISCORD_WEBHOOK:-${HOOK:-}}"
+    [ -n "$hook" ] || { echo "decide: no DISCORD_WEBHOOK/HOOK in the environment; Discord not told (the issue has the line)" >&2; exit 3; }
+    code=$(python3 -c 'import sys,json;print(json.dumps({"content":sys.argv[1]+"\n"+sys.argv[2],"allowed_mentions":{"parse":[]}}))' "→ $line" "$FORGE/$FORGE_REPO/issues/$issue" \
+      | curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d @- "$hook" 2> /dev/null) || code=000
+    case "$code" in 2*) echo "discord: Decide line sent" ;; *) echo "decide: discord post failed (HTTP $code)" >&2; exit 3 ;; esac
+    [ "$lab" = 0 ] || exit 1
+    ;;
+  *) echo "usage: forge.sh push|branch-exists|pr|decide ..." >&2; exit 2 ;;
 esac
