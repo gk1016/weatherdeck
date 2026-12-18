@@ -7,13 +7,34 @@
 # Actions): Actions -> carbon-forge -> Run workflow, or
 #   POST $API/actions/workflows/carbon-forge.yml/dispatches
 #   {"ref":"main","inputs":{"kind":"critique","target":"claude/plans/<file>.md"}}
+#   {"ref":"main","inputs":{"kind":"critique","target":"claude/plans/<file>.md","reviewer":"carbon"}}
 #   {"ref":"main","inputs":{"kind":"ui","target":"<tag> [vs <tag>]","probe":"true"}}
 # with a write:repository token (the run token cannot dispatch, 403).
 #   kind=critique  target = a plan on main; brief claude/review/carbon-critique.md
+#                  reviewer = codex (default, also when the input is absent)
+#                  or carbon; any other value fails. Ignored for kind=ui.
 #   kind=ui        target = <tag> [vs <tag>]: the survey on branch ui/survey-<tag>,
 #                  folder _shots/uipass/survey-<tag>/ with index.md; brief
 #                  claude/review/carbon-ui.md. probe=true asks only whether
 #                  Carbon can see the pixels of one capture.
+#
+# kind=ui (not probe) runs Codex, not agy (plan 2026-12-18-codex-ui-critic):
+# Carbon UI critiques were never useful (12-07 review) and timed out on a full
+# ~219-capture survey; Codex won the 12-07 bake-off and gpt-6.3-astra's visual
+# reasoning is the point. Captures go in index order, at most 16 per call via
+# `codex exec -i`, prompt on stdin; a text-only call merges the batches into
+# one comment. Read-only, ephemeral, HOME=$CI_HOME through the flock shim, the
+# same tokens dropped as for agy. The model pin (gpt-6.3-astra, reasoning high)
+# lives in $CI_HOME/.codex/config.toml, never on the command line. The post
+# keeps the carbon-ui marker so vs runs find earlier critiques of either kind.
+# probe=true stays on agy/Carbon.
+#
+# kind=critique runs Codex by default (plan 2026-12-18-codex-plan-critic), with
+# reviewer=carbon for agy/Carbon as before. Codex gets the brief, the plan path
+# and the plan text agy gets, in one text-only call (15 min) through the same
+# cx() as the UI batches, cwd the clone of main. Each reviewer has its own
+# marker (codex-critique / carbon-critique), so the de-dup is per reviewer: one
+# plan blob can carry a critique from each.
 #
 # agy runs as a plain workflow step, never from Claude, read-only only because
 # of the deny rules in AGY_DENY (agy print mode without them writes files and
@@ -51,6 +72,14 @@ on:
         description: 'critique: claude/plans/<file>.md   ui: <tag> [vs <tag>]'
         required: true
         default: ''
+      reviewer:
+        description: 'critique only: codex (default) or carbon; ignored for ui'
+        required: false
+        default: 'codex'
+        type: choice
+        options:
+          - codex
+          - carbon
       probe:
         description: 'ui only: true = ask only whether Carbon can see one capture'
         required: false
@@ -59,7 +88,7 @@ on:
 jobs:
   carbon:
     runs-on: wsl-forge
-    timeout-minutes: 30
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -72,6 +101,7 @@ jobs:
       IN_KIND: ${{ github.event.inputs.kind }}
       IN_TARGET: ${{ github.event.inputs.target }}
       IN_PROBE: ${{ github.event.inputs.probe }}
+      IN_REVIEWER: ${{ github.event.inputs.reviewer }}
       # The one place the shared CI HOME is named (frago plan 2026-11-14-pipeline-v2 C2).
       # The agy step fills in $CI_HOME and adds every
       # /home/gk1016/actions-runner-*/.credentials* (agy deny rules do not glob).
@@ -138,9 +168,16 @@ jobs:
             ''|false|0|no) ;;
             *) echo "probe must be true or empty; got: $IN_PROBE" > "$RUNNER_TEMP/reason"; exit 1 ;;
           esac
-          path=""; tag=""; vs=""
+          path=""; tag=""; vs=""; reviewer=""
           case "$kind" in
             critique)
+              # Who critiques the plan. Empty (a dispatch without the input) is
+              # the default, codex. kind=ui never reads the input.
+              reviewer=$(printf '%s' "$IN_REVIEWER" | tr -d '\r\n[:space:]')
+              case "${reviewer:=codex}" in
+                codex|carbon) ;;
+                *) echo "reviewer must be codex or carbon; got: $IN_REVIEWER" > "$RUNNER_TEMP/reason"; exit 1 ;;
+              esac
               re='^(claude/plans/[A-Za-z0-9._-]+\.md)$'
               if [[ ! "$first" =~ $re ]]; then
                 echo "not a plan path: $first" > "$RUNNER_TEMP/reason"; exit 1
@@ -161,6 +198,7 @@ jobs:
             echo "probe=$probe"
             echo "tag=$tag"
             echo "vs=$vs"
+            echo "reviewer=$reviewer"
           } >> "$GITHUB_OUTPUT"
 
       # kind=ui: the survey branches, each to _survey/<tag>, only its folder.
@@ -192,6 +230,7 @@ jobs:
           ISSUE: ${{ steps.main.outputs.issue }}
           KIND: ${{ steps.args.outputs.kind }}
           PLAN_PATH: ${{ steps.args.outputs.path }}
+          REVIEWER: ${{ steps.args.outputs.reviewer }}
           PROBE: ${{ steps.args.outputs.probe }}
           TAG: ${{ steps.args.outputs.tag }}
           VS: ${{ steps.args.outputs.vs }}
@@ -225,7 +264,10 @@ jobs:
             fi
             [ -f claude/review/carbon-critique.md ] || { echo "no claude/review/carbon-critique.md on main" > "$RUNNER_TEMP/reason"; exit 1; }
             sha=$(git rev-parse "HEAD:$path")
+            # One marker per reviewer, so the de-dup below is per reviewer: a
+            # Carbon critique of this blob does not block a Codex one, or the reverse.
             marker="<!-- carbon-critique $sha -->"
+            [ "$REVIEWER" != codex ] || marker="<!-- codex-critique $sha -->"
           else
             [ "$PROBE" = true ] || [ -f claude/review/carbon-ui.md ] || { echo "no claude/review/carbon-ui.md on main" > "$RUNNER_TEMP/reason"; exit 1; }
             rel="_shots/uipass/survey-$TAG"
@@ -280,7 +322,7 @@ jobs:
       # No FORGE_TOKEN here, and the runner's own tokens are dropped from agy's
       # environment: agy gets nothing it could leak.
       - id: agy
-        if: steps.plan.outputs.skip == 'false'
+        if: steps.plan.outputs.skip == 'false' && !(steps.args.outputs.kind == 'ui' && steps.args.outputs.probe != 'true') && !(steps.args.outputs.kind == 'critique' && steps.args.outputs.reviewer == 'codex')
         continue-on-error: true
         env:
           KIND: ${{ steps.args.outputs.kind }}
@@ -352,7 +394,174 @@ jobs:
           fi
           echo "usage: $(jq -c '.usage' "$RUNNER_TEMP/carbon.json") duration_s: $(jq -r '.duration_seconds' "$RUNNER_TEMP/carbon.json")" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-      - if: steps.plan.outputs.skip == 'false' && steps.agy.outcome == 'success'
+      # kind=ui, not a probe: Codex reviews the survey instead of agy (plan
+      # 2026-12-18-codex-ui-critic). Same prompt as the agy ui branch above.
+      # kind=critique with reviewer=codex runs here too (plan
+      # 2026-12-18-codex-plan-critic): one text-only call, then the step ends.
+      # One step for both so there is one cx(); the id stays codexui.
+      - id: codexui
+        if: steps.plan.outputs.skip == 'false' && ((steps.args.outputs.kind == 'ui' && steps.args.outputs.probe != 'true') || (steps.args.outputs.kind == 'critique' && steps.args.outputs.reviewer == 'codex'))
+        continue-on-error: true
+        env:
+          KIND: ${{ steps.args.outputs.kind }}
+          PLAN_PATH: ${{ steps.args.outputs.path }}
+          TAG: ${{ steps.args.outputs.tag }}
+          VS: ${{ steps.args.outputs.vs }}
+          DIR: ${{ steps.plan.outputs.dir }}
+          UI_SOURCE: ${{ steps.main.outputs.ui_source }}
+        run: |
+          set -euo pipefail
+          WS="$RUNNER_TEMP/ws"; cd "$WS"
+          # One codex call: $1 prompt file (stdin, never argv), $2 last-message
+          # file, $3 comma list of images or empty for a text-only call. Through
+          # the flock shim with the CI home's login (model pin in its
+          # config.toml), cwd $WS, the agy step's token list dropped. Every
+          # caller drops $WS's .git first, so codex needs --skip-git-repo-check
+          # or it exits at once. CX_LIMIT: the call's timeout, 8m unless set.
+          cx() {
+            local img=()
+            [ -z "$3" ] || img=(-i "$3")
+            env -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u GITEA_TOKEN -u GITHUB_TOKEN \
+              -u FORGE_TOKEN -u DISPATCH_TOKEN -u HOOK HOME="$CI_HOME" \
+              timeout "${CX_LIMIT:-8m}" /usr/local/bin/codex exec "${img[@]}" --skip-git-repo-check --sandbox read-only --ephemeral -o "$2" - < "$1" > "$2.log" 2>&1
+          }
+          # kind=critique, reviewer=codex: the agy critique prompt (brief, plan
+          # path, plan text) plus one line, one text-only call of at most 15
+          # min. Empty or failed output is the failure path.
+          if [ "$KIND" = critique ]; then
+            printf '%s' "$(cat claude/review/carbon-critique.md)
+
+          Read the files the plan names in this workspace before judging it.
+          Plan file: $PLAN_PATH
+          ----- PLAN TEXT -----
+          $(cat "$PLAN_PATH")" > "$RUNNER_TEMP/codexcrit.prompt"
+            # The marker sha is already computed: no .git for codex to read.
+            find "$WS" -name .git -prune -exec rm -rf {} +
+            start=$SECONDS; rm -f "$RUNNER_TEMP/codexui.md"
+            rc=0; CX_LIMIT=15m cx "$RUNNER_TEMP/codexcrit.prompt" "$RUNNER_TEMP/codexui.md" "" || rc=$?
+            if [ "$rc" -ne 0 ] || [ -z "$(tr -d '[:space:]' < "$RUNNER_TEMP/codexui.md" 2> /dev/null)" ]; then
+              { echo "codex critique call rc=$rc"; tail -n 3 "$RUNNER_TEMP/codexui.md.log" 2> /dev/null; } | tr '\n' ' ' | cut -c1-300 > "$RUNNER_TEMP/reason"
+              exit 1
+            fi
+            echo "s=$(( SECONDS - start ))" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          vsnote=""
+          if [ -n "$VS" ]; then
+            vsnote="This is a vs run: the earlier survey is $WS/_survey/$VS/_shots/uipass/survey-$VS (its index.md is below the first). Its critique is below that: mark each of its findings fixed / partly / not against the new images, as the brief says.
+          ----- index.md ($VS) -----
+          $(cat "$WS/_survey/$VS/_shots/uipass/survey-$VS/index.md")
+          ----- earlier critique ($VS) -----
+          $(cat "$RUNNER_TEMP/earlier.md")"
+          fi
+          srcnote=""
+          [ -n "$UI_SOURCE" ] && srcnote=" The UI source is under $WS/$UI_SOURCE."
+          # The brief as codex gets it; $1 is the sentence on opening files. A
+          # batch has its images attached and the merge call works from rows
+          # only, so neither is told to view every image in index.md (PR 23
+          # Codex finding 2: each batch could open all the captures).
+          brief() {
+            printf '%s' "$(cat claude/review/carbon-ui.md)
+
+          The reviewer is Codex (gpt-6.3-astra): the captures are attached to this message as images, in index order.
+          The survey folder is $DIR. $1$srcnote
+          ----- index.md ($TAG) -----
+          $(cat "$DIR/index.md")
+          $vsnote"
+          }
+          brief "The images for this batch are attached; do not open image files from disk." > "$RUNNER_TEMP/codexui-brief.md"
+          brief "Do not open any file." > "$RUNNER_TEMP/codexui-merge-brief.md"
+          # The captures: every *.jpg/*.jpeg/*.png in the folder, ordered by the
+          # byte offset of the name's first literal occurrence in index.md (so
+          # names with spaces work), then the names index.md never mentions, in
+          # C-locale order. -i takes a comma list, so a name with a comma cannot
+          # be sent: it is skipped, counted and named in the comment.
+          files=(); inidx=(); notidx=(); commas=()
+          while IFS= read -r -d '' f; do
+            if [[ "$f" == *,* ]]; then commas+=("$f"); continue; fi
+            off=$(grep -obF -e "$f" "$DIR/index.md" | head -n 1 | cut -d: -f1 || true)
+            if [ -n "$off" ]; then inidx+=("$off"$'\t'"$f"); else notidx+=("$f"); fi
+          done < <(find "$DIR" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) -printf '%f\0' | LC_ALL=C sort -z)
+          if [ "${#inidx[@]}" -gt 0 ]; then
+            while IFS= read -r l; do files+=("${l#*$'\t'}"); done < <(printf '%s\n' "${inidx[@]}" | LC_ALL=C sort -t $'\t' -k1,1n -k2)
+          fi
+          files+=("${notidx[@]}")
+          skipped=""
+          if [ "${#commas[@]}" -gt 0 ]; then
+            skipped="${#commas[@]} capture(s) not sent (comma in the name; codex -i takes a comma list):"$'\n'
+            for f in "${commas[@]}"; do skipped+="- $f"$'\n'; done
+          fi
+          n=${#files[@]}; size=16; b=$(( (n + size - 1) / size ))
+          [ "$n" -gt 0 ] || { echo "survey has no captures codex can be sent" > "$RUNNER_TEMP/reason"; exit 1; }
+          # The marker sha is already computed: no .git for codex to read.
+          find "$WS" -name .git -prune -exec rm -rf {} +
+          # Time budget: 8 min a call, and no batch is sent once 40 min have
+          # passed, so the merge still fits the 75-min job (a cancelled job posts
+          # nothing). Every unsent batch is named in the comment. CODEXUI_BUDGET_S
+          # exists for the stub test only.
+          start=$SECONDS; budget=${CODEXUI_BUDGET_S:-2400}
+          rows="$RUNNER_TEMP/codexui-rows.md"; : > "$rows"
+          empty=""
+          # Batches not reviewed (skipped, failed or empty) and their capture
+          # names: the merge prompt names them, and k < b makes the post partial.
+          miss=(); missnames=""; k=0
+          for ((i = 1; i <= b; i++)); do
+            batch=("${files[@]:$(( (i - 1) * size )):$size}")
+            if [ $(( SECONDS - start )) -gt "$budget" ]; then
+              empty+="batch $i: skipped, time budget"$'\n'
+              miss+=("$i"); for f in "${batch[@]}"; do missnames+="${missnames:+, }$f"; done
+              continue
+            fi
+            list=""; names=""
+            for f in "${batch[@]}"; do list+="${list:+,}$DIR/$f"; names+="$f"$'\n'; done
+            {
+              cat "$RUNNER_TEMP/codexui-brief.md"
+              printf '\n----- batch %s of %s -----\n' "$i" "$b"
+              printf 'This call carries batch %s of %s: %s of the %s captures, attached in this order:\n%s' "$i" "$b" "${#batch[@]}" "$n" "$names"
+              echo "Report findings only for these images, table rows only: rows in the brief's table columns, no header row, no other text. If none of these images has a finding, reply with exactly: no findings in this batch"
+            } > "$RUNNER_TEMP/codexui-$i.prompt"
+            out="$RUNNER_TEMP/codexui-$i.md"
+            rc=0; cx "$RUNNER_TEMP/codexui-$i.prompt" "$out" "$list" || rc=$?
+            # A failed or empty batch is named in the comment, not fatal.
+            if [ "$rc" -ne 0 ] || [ -z "$(tr -d '[:space:]' < "$out" 2> /dev/null)" ]; then
+              echo "batch $i rc=$rc: $(tail -n 3 "$out.log" | tr '\n' ' ' | cut -c1-300)"
+              empty+="batch $i: no output"$'\n'
+              miss+=("$i"); for f in "${batch[@]}"; do missnames+="${missnames:+, }$f"; done
+              continue
+            fi
+            k=$(( k + 1 ))
+            { echo "----- batch $i of $b -----"; cat "$out"; echo; } >> "$rows"
+          done
+          if [ ! -s "$rows" ]; then
+            echo "all $b codex batches returned no output ($n captures; last: $(tail -n 3 "$RUNNER_TEMP/codexui-$b.md.log" 2> /dev/null | tr '\n' ' ' | cut -c1-200))" > "$RUNNER_TEMP/reason"
+            exit 1
+          fi
+          {
+            cat "$RUNNER_TEMP/codexui-merge-brief.md"
+            echo
+            echo "----- batch outputs -----"
+            if [ "${#miss[@]}" -gt 0 ]; then
+              ml=$(printf '%s, ' "${miss[@]}"); ml=${ml%, }
+              echo "Batch(es) $ml were not reviewed: their captures are $missnames. Say so in the comment; in a vs run mark earlier findings on those screens 'not reviewed', never 'fixed'."
+            fi
+            echo "The $n captures were split into $b batches of at most $size images; below are each reviewed batch's table rows. Work from these rows only: do not open any file. Merge them into the one comment the brief asks for: one table, at most 25 rows, severity-ranked, duplicates merged, then the three worst screens; under 900 words."
+            cat "$rows"
+          } > "$RUNNER_TEMP/codexui-merge.prompt"
+          rc=0; cx "$RUNNER_TEMP/codexui-merge.prompt" "$RUNNER_TEMP/codexui.md" "" || rc=$?
+          if [ "$rc" -ne 0 ] || [ -z "$(tr -d '[:space:]' < "$RUNNER_TEMP/codexui.md" 2> /dev/null)" ]; then
+            { echo "codex merge call rc=$rc"; tail -n 3 "$RUNNER_TEMP/codexui.md.log" 2> /dev/null; } | tr '\n' ' ' | cut -c1-300 > "$RUNNER_TEMP/reason"
+            exit 1
+          fi
+          [ -z "$empty" ] || printf '\n%s' "$empty" >> "$RUNNER_TEMP/codexui.md"
+          [ -z "$skipped" ] || printf '\n%s' "$skipped" >> "$RUNNER_TEMP/codexui.md"
+          {
+            echo "n=$n"
+            echo "b=$b"
+            echo "k=$k"
+            echo "s=$(( SECONDS - start ))"
+          } >> "$GITHUB_OUTPUT"
+
+      - if: steps.plan.outputs.skip == 'false' && (steps.agy.outcome == 'success' || steps.codexui.outcome == 'success')
         env:
           FORGE_TOKEN: ${{ github.token }}
           ISSUE: ${{ steps.main.outputs.issue }}
@@ -362,31 +571,52 @@ jobs:
           SHA: ${{ steps.plan.outputs.sha }}
           NAME: ${{ steps.plan.outputs.name }}
           MARKER: ${{ steps.plan.outputs.marker }}
+          CODEXUI: ${{ steps.codexui.outcome }}
+          CX_N: ${{ steps.codexui.outputs.n }}
+          CX_B: ${{ steps.codexui.outputs.b }}
+          CX_K: ${{ steps.codexui.outputs.k }}
+          CX_S: ${{ steps.codexui.outputs.s }}
         run: |
           set -euo pipefail
           API="${SERVER_URL%/}/api/v1/repos/$REPO"
+          # A partial codex run (k of b batches reviewed) posts carbon-ui-partial:
+          # the de-dup check and the vs lookup match only the normal marker, so
+          # it never blocks a re-run and is never a vs baseline.
+          partial=""
+          if [ "$CODEXUI" = success ] && [ "$CX_K" != "$CX_B" ]; then
+            partial=" (partial: $CX_K of $CX_B batches)"
+            MARKER="${MARKER/<!-- carbon-ui /<!-- carbon-ui-partial }"
+          fi
           {
-            if [ "$KIND" = critique ]; then
+            if [ "$KIND" = critique ] && [ "$CODEXUI" = success ]; then
+              echo "**Codex critique** of \`$PLAN_PATH\` (blob ${SHA:0:12}, gpt-6.3-astra, $CX_S s)"
+            elif [ "$KIND" = critique ]; then
               echo "**Carbon critique** of \`$PLAN_PATH\` (blob \`${SHA:0:12}\`, \`$CARBON_MODEL\`)"
+            elif [ "$CODEXUI" = success ]; then
+              echo "**Codex UI critique** of survey \`$NAME\` (gpt-6.3-astra, $CX_N captures, $CX_B batches, $CX_S s)$partial"
             else
               kind="Carbon UI critique"; [ "$PROBE" = true ] && kind="Carbon UI probe"
               echo "**$kind** of survey \`$NAME\` (\`$CARBON_MODEL\`, usage \`$(jq -c '.usage' "$RUNNER_TEMP/carbon.json")\`)"
             fi
             echo
-            jq -r '.response' "$RUNNER_TEMP/carbon.json"
+            if [ "$CODEXUI" = success ]; then cat "$RUNNER_TEMP/codexui.md"; else jq -r '.response' "$RUNNER_TEMP/carbon.json"; fi
             echo
             echo "$MARKER"
           } > "$RUNNER_TEMP/comment.md"
           python3 -c 'import sys,json;print(json.dumps({"body":open(sys.argv[1]).read()}))' "$RUNNER_TEMP/comment.md" \
             | curl -sSf -o /dev/null -X POST -H "Authorization: token $FORGE_TOKEN" -H 'Content-Type: application/json' -d @- "$API/issues/$ISSUE/comments"
 
-      - if: failure() || steps.agy.outcome == 'failure'
+      - if: failure() || steps.agy.outcome == 'failure' || steps.codexui.outcome == 'failure'
         env:
           FORGE_TOKEN: ${{ github.token }}
           ISSUE: ${{ steps.main.outputs.issue }}
+          PROBE: ${{ steps.args.outputs.probe }}
         run: |
           API="${SERVER_URL%/}/api/v1/repos/$REPO"
           kind=$(printf '%s' "$IN_KIND" | tr -cd 'a-z'); [ "$kind" = ui ] || kind=critique
+          rev="carbon-$kind"; [ "$kind" = ui ] && [ "$PROBE" != true ] && rev=codex-ui
+          # A critique is Codex's unless the dispatch asked for carbon (the args step's default).
+          [ "$kind" = critique ] && [ "$(printf '%s' "$IN_REVIEWER" | tr -d '\r\n[:space:]')" != carbon ] && rev=codex-critique
           reason=$(cat "$RUNNER_TEMP/reason" 2>/dev/null || echo "see run log")
-          python3 -c 'import sys,json;print(json.dumps({"body":sys.argv[1]}))' "reviewer carbon-$kind failed: $reason (${SERVER_URL%/}/$REPO/actions/runs/$RUN_NUMBER)" \
+          python3 -c 'import sys,json;print(json.dumps({"body":sys.argv[1]}))' "reviewer $rev failed: $reason (${SERVER_URL%/}/$REPO/actions/runs/$RUN_NUMBER)" \
             | curl -sSf -o /dev/null -X POST -H "Authorization: token $FORGE_TOKEN" -H 'Content-Type: application/json' -d @- "$API/issues/${ISSUE:-1}/comments"
