@@ -18,6 +18,9 @@
 #   SIBLINGS      prose: sibling checkouts the build needs (may be empty)
 #   LANE_ISSUE    issue number for lifecycle comments (default 1)
 #   MODEL         default model id (default claude-opus-5-5)
+#   SLOTS         concurrent waves on this repo, 1-4 (default 1; absent or
+#                 invalid = 1): slot 1 is CHECKOUT, slot k>1 is CHECKOUT-k
+#                 (cloned from the forge on first use)
 # Secrets (user-level on git.tacops.io): CLAUDE_CODE_OAUTH_TOKEN,
 # DISCORD_WEBHOOK, FORGE_DISPATCH_TOKEN (write:repository; the run token
 # cannot create PRs).
@@ -41,6 +44,10 @@ on:
         description: 'model id; empty = the lane config MODEL'
         required: false
         default: ''
+      base:
+        description: 'build: the forge branch code/<slug> is cut from (default main); the PR still targets main'
+        required: false
+        default: 'main'
 
 jobs:
   wave:
@@ -56,6 +63,7 @@ jobs:
       HOOK: ${{ secrets.DISCORD_WEBHOOK }}
       IN_PLAN: ${{ github.event.inputs.plan }}
       IN_MODEL: ${{ github.event.inputs.model }}
+      IN_BASE: ${{ github.event.inputs.base }}
       SERVER_URL: ${{ github.server_url }}
       RUN_NUMBER: ${{ github.run_number }}
       RUN_ID: ${{ github.run_id }}
@@ -73,7 +81,7 @@ jobs:
             CHECKOUT = "C:\lanes\$name"
             BUILD_CMD = 'the build and test commands CLAUDE.md names'
             FORBIDDEN = 'any push to main, any deploy, any write against a production host'
-            DIRTY_IGNORE = 'a^'; SIBLINGS = ''; LANE_ISSUE = '1'; MODEL = 'claude-opus-5-5'
+            DIRTY_IGNORE = 'a^'; SIBLINGS = ''; LANE_ISSUE = '1'; MODEL = 'claude-opus-5-5'; SLOTS = '1'
           }
           try {
             $r = Invoke-RestMethod -Uri "$api/contents/.gitea/forge-lane.env?ref=main" -Headers @{ Authorization = "token $env:FORGE_TOKEN" } -TimeoutSec 30
@@ -89,6 +97,9 @@ jobs:
           $plan = "$env:IN_PLAN".Trim(); $model = "$env:IN_MODEL".Trim(); if (-not $model) { $model = $cfg.MODEL }
           if ($plan -notmatch '^claude/plans/[A-Za-z0-9._-]+\.md$') { Fail "usage: plan must be claude/plans/<file>.md; got: $plan" }
           if ($model -cnotmatch '^[a-z0-9.-]+$') { Fail "bad model id: $model" }
+          $baseRef = "$env:IN_BASE".Trim(); if (-not $baseRef) { $baseRef = 'main' }
+          if ($baseRef -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$' -or $baseRef -match '\.\.') { Fail "bad base branch: $baseRef" }
+          Out-Kv base $baseRef
           Write-Output "build $plan model=$model checkout=$($cfg.CHECKOUT)"
           Out-Kv go true; Out-Kv arg $plan; Out-Kv model $model
           exit 0
@@ -136,6 +147,7 @@ jobs:
           ARG: ${{ steps.parse.outputs.arg }}
           MODEL_ID: ${{ steps.parse.outputs.model }}
           NPM_BIN: ${{ steps.cli.outputs.bin }}
+          BASE: ${{ steps.parse.outputs.base }}
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: |
@@ -158,18 +170,58 @@ jobs:
             Write-Output "cloned $co from the forge"
           }
           Set-Location $co
-          # one wave per checkout: a lock file, waits up to 60 min, stale past 320 min
-          $lockf = Join-Path $co '.code-wave.lock'; $me = "forge run $env:RUN_ID"; $deadline = (Get-Date).AddMinutes(60)
-          while ($true) {
-            try { $s = [IO.File]::Open($lockf, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None); $b = [Text.Encoding]::UTF8.GetBytes($me); $s.Write($b, 0, $b.Length); $s.Close(); break }
-            catch {
-              $item = Get-Item $lockf -ErrorAction SilentlyContinue
-              if ($item -and ((Get-Date) - $item.LastWriteTime).TotalMinutes -gt 320) { Remove-Item $lockf -Force -ErrorAction SilentlyContinue; continue }
-              if ((Get-Date) -gt $deadline) { Fail 'checkout busy for 60 min' }
-              Start-Sleep -Seconds 30
+          # Wave slots (SLOTS, 1-4, default 1). Slot 1 is CHECKOUT with its lock file
+          # inside, as before; slot k>1 is CHECKOUT-k, locked by the file CHECKOUT-slot<k>.lock
+          # beside it. The first free slot is taken; waits up to 60 min, a lock older than
+          # 320 min is stale and cleared (the scan restarts at slot 1); all busy fails
+          # naming every holder.
+          $nslots = 1; if ("$($c.SLOTS)".Trim() -match '^[1-4]$') { $nslots = [int]"$($c.SLOTS)".Trim() }
+          $co1 = $co; $me = "forge run $env:RUN_ID"; $deadline = (Get-Date).AddMinutes(60); $slot = 0; $lockf = ''
+          while (-not $slot) {
+            $holders = @(); $again = $false
+            foreach ($k in 1..$nslots) {
+              $lf = if ($k -eq 1) { Join-Path $co1 '.code-wave.lock' } else { "$co1-slot$k.lock" }
+              try { $s = [IO.File]::Open($lf, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None); $b = [Text.Encoding]::UTF8.GetBytes($me); $s.Write($b, 0, $b.Length); $s.Close(); $slot = $k; $lockf = $lf; break }
+              catch {
+                $item = Get-Item $lf -ErrorAction SilentlyContinue
+                if ($item -and ((Get-Date) - $item.LastWriteTime).TotalMinutes -gt 320) { Remove-Item $lf -Force -ErrorAction SilentlyContinue; $again = $true; break }
+                $h = "$(Get-Content $lf -Raw -ErrorAction SilentlyContinue)".Trim(); if (-not $h) { $h = 'unknown' }
+                $holders += "slot ${k}: $h"
+              }
             }
+            if ($slot -or $again) { continue }
+            if ((Get-Date) -gt $deadline) { Fail "checkout busy for 60 min ($($holders -join '; '))" }
+            Start-Sleep -Seconds 30
           }
           try {
+            # This job's slot and checkout, for every later step (lane.json is the job's
+            # own: RUNNER_TEMP is per job on act_runner host mode).
+            if ($slot -gt 1) {
+              $co = "$co1-$slot"
+              # First use: cloned from the forge (the clone's auth), with slot 1's remotes and
+              # user.name/email; slot 1's Rust target dir copied once, so the first build is warm.
+              if (-not (Test-Path (Join-Path $co '.git'))) {
+                git -c credential.helper= -c "http.extraHeader=Authorization: basic $auth" clone -q "$($c.FORGE)/$env:FORGE_REPO.git" $co
+                if ($LASTEXITCODE -ne 0) { Fail "clone of slot $slot ($co) from the forge failed" }
+                git -C $co remote remove origin
+                foreach ($r in @(git -C $co1 remote)) { $r = "$r".Trim(); if ($r) { git -C $co remote add $r "$(git -C $co1 remote get-url $r)".Trim() } }
+                foreach ($k in 'user.name', 'user.email') { $v = "$(git -C $co1 config $k)".Trim(); if ($v) { git -C $co config $k $v } }
+                Write-Output "slot ${slot}: cloned $co from the forge, remotes and user from $co1"
+              }
+              foreach ($t in 'target', 'rust\target') {
+                $src = Join-Path $co1 $t; $dst = Join-Path $co $t
+                if ((Test-Path $src -PathType Container) -and -not (Test-Path $dst)) {
+                  $sw = [Diagnostics.Stopwatch]::StartNew()
+                  robocopy $src $dst /MIR /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null; $rcopy = $LASTEXITCODE
+                  if ($rcopy -ge 8) { Write-Output "warning: copy of $t from slot 1 failed (robocopy $rcopy) after $([int]$sw.Elapsed.TotalSeconds) s; the first build is cold" }
+                  else { Write-Output "slot ${slot}: copied $t from slot 1 in $([int]$sw.Elapsed.TotalSeconds) s" }
+                }
+              }
+              Set-Location $co
+            }
+            $c.CHECKOUT = $co; $c | Add-Member -NotePropertyName SLOT -NotePropertyValue "$slot" -Force
+            ($c | ConvertTo-Json -Compress) | Set-Content -Path (Join-Path $env:RUNNER_TEMP 'lane.json') -Encoding UTF8
+            Write-Output "slot $slot of ${nslots}: $co"
             git config user.name | Out-Null; if ($LASTEXITCODE -ne 0) { git config user.name gk1016 }
             git config user.email | Out-Null; if ($LASTEXITCODE -ne 0) { git config user.email 44751853+gk1016@users.noreply.github.com }
             git config credential.helper ''
@@ -189,11 +241,21 @@ jobs:
             $ex = "$(powershell -NoProfile -ExecutionPolicy Bypass -File $helper branch-exists $branch 2>&1 | Select-Object -Last 1)".Trim()
             if ($ex -eq 'yes') { Fail "$branch already exists on the forge; finish or delete it first" }
             if ($ex -ne 'no') { Fail "forge branch check failed: $ex" }
-            # -B: a local $branch with no forge counterpart (left by a cancelled run) is recreated from forge main.
-            git checkout -q -B $branch FETCH_HEAD; if ($LASTEXITCODE -ne 0) { Fail "git checkout -B $branch (forge main) failed" }
+            # base (default main): a stacked wave is cut from that forge branch; the PR still targets main.
+            $baseRef = "$env:BASE".Trim(); if (-not $baseRef) { $baseRef = 'main' }; $stk = ''
+            if ($baseRef -ne 'main') {
+              $bx = "$(powershell -NoProfile -ExecutionPolicy Bypass -File $helper branch-exists $baseRef 2>&1 | Select-Object -Last 1)".Trim()
+              if ($bx -ne 'yes') { Fail "base $baseRef does not exist on the forge ($bx)" }
+              git -c "http.extraHeader=Authorization: basic $auth" fetch -q "$($c.FORGE)/$env:FORGE_REPO.git" "refs/heads/$baseRef"
+              if ($LASTEXITCODE -ne 0) { Fail "fetch of base $baseRef from the forge failed" }
+              $stk = " It is stacked on ${baseRef}: the PR still targets main, and the first line of the PR body is 'stacked on ${baseRef}: merge that first'."
+            }
+            # -B: a local $branch with no forge counterpart (left by a cancelled run) is recreated from forge $baseRef.
+            git checkout -q -B $branch FETCH_HEAD; if ($LASTEXITCODE -ne 0) { Fail "git checkout -B $branch (forge $baseRef) failed" }
             $sib = ''; if ("$($c.SIBLINGS)".Trim()) { $sib = " Sibling checkouts the build needs: $($c.SIBLINGS)." }
+            if ($sib -and $nslots -gt 1) { $sib += " They resolve from this checkout's parent and are shared with this repo's other wave slots: read them only, never edit or commit there." }
             $prompt = @(
-              "You are Claude Code running headless on the EVO-X2 (Windows, the sole build host), in $co on branch $branch (cut from main just now). There is nobody at the keyboard. This wave was started from the forge ($($c.FORGE)), not GitHub. This checkout is yours alone; never touch any other checkout of this repo on this machine.$sib",
+              "You are Claude Code running headless on the EVO-X2 (Windows, the sole build host), in $co on branch $branch (cut from $baseRef just now).$stk There is nobody at the keyboard. This wave was started from the forge ($($c.FORGE)), not GitHub. This checkout is yours alone; never touch any other checkout of this repo on this machine.$sib",
               "Execute $env:ARG under CLAUDE.md's Execution role, with these changes to it: no interactive Plan-mode approval - read every file the plan names first, and if the plan contradicts the code, say so in the PR body and take the smallest faithful reading; the whole plan is yours; one commit per criterion referencing the plan filename; build and test with $($c.BUILD_CMD); run the plan's verification; never run $($c.FORBIDDEN); never push main.",
               "Pushes go to the forge only, through tools\forge.ps1: push this branch with $fp push HEAD:refs/heads/$branch. When done: run the full test suite, push this branch, write claude/reports/<plan filename>, commit it here and push the branch again the same way, then open a DRAFT PR against main on the forge: write the body to a file and run $fp pr -Title '<title>' -BodyFile <file> -Head $branch (it adds the 'WIP: ' prefix, Gitea's draft marker, and prints PR_URL=<url>) - title from the plan's first heading; body: criteria met with evidence, not met and why, deviations, needs-Graham items; no Closes line, the lane issue stays open - and print the PR URL on the last line as PR_URL=<url>.",
               "Never git push to any GitHub remote, never gh pr create or any other gh write. If a stop-and-ask condition in the plan is hit, stop, commit what is sound, open the draft PR anyway with a '## Stopped' section naming the question, and print PR_URL. Never print a secret: FORGE_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in your environment are secrets - never echo, log or write them; only tools\forge.ps1 reads FORGE_TOKEN."
