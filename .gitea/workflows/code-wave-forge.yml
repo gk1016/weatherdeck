@@ -9,6 +9,8 @@
 # Actions):
 #   POST $API/actions/workflows/code-wave-forge.yml/dispatches
 #   {"ref":"main","inputs":{"kind":"build","plan":"claude/plans/<file>.md"}}
+#   Optional executor input chooses who writes the change (claude by default
+#   or codex). The other one reads the diff.
 #
 # Per-repo config: .gitea/forge-lane.env on main (read over the API):
 #   CHECKOUT      Code's clone on the runner (default C:\lanes\<repo>)
@@ -44,6 +46,14 @@ on:
         description: 'model id; empty = the lane config MODEL'
         required: false
         default: ''
+      executor:
+        description: 'build: claude (default) or codex: who writes the change; the other one reads the diff'
+        required: false
+        default: 'claude'
+        type: choice
+        options:
+          - claude
+          - codex
       base:
         description: 'build: the forge branch code/<slug> is cut from (default main); the PR still targets main'
         required: false
@@ -63,6 +73,7 @@ jobs:
       HOOK: ${{ secrets.DISCORD_WEBHOOK }}
       IN_PLAN: ${{ github.event.inputs.plan }}
       IN_MODEL: ${{ github.event.inputs.model }}
+      IN_EXECUTOR: ${{ github.event.inputs.executor }}
       IN_BASE: ${{ github.event.inputs.base }}
       SERVER_URL: ${{ github.server_url }}
       RUN_NUMBER: ${{ github.run_number }}
@@ -94,14 +105,19 @@ jobs:
           function Out-Kv($k, $v) { [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "$k=$v`n") }
           function Say($t) { $json = @{ body = $t } | ConvertTo-Json -Compress; try { Invoke-RestMethod -Uri "$api/issues/$($cfg.LANE_ISSUE)/comments" -Method Post -Headers @{ Authorization = "token $env:FORGE_TOKEN" } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 30 | Out-Null } catch { Write-Output "comment failed: $($_.Exception.Message)" } }
           function Fail($why) { Write-Output "skip: $why"; Say "code-wave not started - $why ($($cfg.RUN_URL))"; Out-Kv go false; exit 1 }
-          $plan = "$env:IN_PLAN".Trim(); $model = "$env:IN_MODEL".Trim(); if (-not $model) { $model = $cfg.MODEL }
+          $executor = "$env:IN_EXECUTOR".Trim(); if (-not $executor) { $executor = 'claude' }
+          if ($executor -cnotin @('claude', 'codex')) { Fail "usage: executor must be claude or codex; got: $executor" }
+          # codex with model empty: no -m, the CODEX_HOME config.toml pin applies (lane MODEL is a Claude id)
+          $plan = "$env:IN_PLAN".Trim(); $model = "$env:IN_MODEL".Trim(); if (-not $model -and $executor -ne 'codex') { $model = $cfg.MODEL }
           if ($plan -notmatch '^claude/plans/[A-Za-z0-9._-]+\.md$') { Fail "usage: plan must be claude/plans/<file>.md; got: $plan" }
-          if ($model -cnotmatch '^[a-z0-9.-]+$') { Fail "bad model id: $model" }
+          if ($model -and $model -cnotmatch '^[a-z0-9.-]+$') { Fail "bad model id: $model" }
+          if ($executor -eq 'codex' -and $model -clike 'claude-*') { Fail "usage: executor=codex takes a Codex model id or empty (the CODEX_HOME config pin); got: $model" }
+          if ($executor -eq 'claude' -and $model -cnotlike 'claude-*') { Fail "usage: executor=claude takes a claude-* model id; got: $model" }
           $baseRef = "$env:IN_BASE".Trim(); if (-not $baseRef) { $baseRef = 'main' }
           if ($baseRef -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$' -or $baseRef -match '\.\.') { Fail "bad base branch: $baseRef" }
           Out-Kv base $baseRef
-          Write-Output "build $plan model=$model checkout=$($cfg.CHECKOUT)"
-          Out-Kv go true; Out-Kv arg $plan; Out-Kv model $model
+          Write-Output "build $plan executor=$executor model=$(if ($model) { $model } else { 'config' }) checkout=$($cfg.CHECKOUT)"
+          Out-Kv go true; Out-Kv arg $plan; Out-Kv model $model; Out-Kv executor $executor
           exit 0
 
       - id: start
@@ -109,15 +125,16 @@ jobs:
         env:
           ARG: ${{ steps.parse.outputs.arg }}
           MODEL_ID: ${{ steps.parse.outputs.model }}
+          EXECUTOR: ${{ steps.parse.outputs.executor }}
         run: |
           $ErrorActionPreference = 'Continue'
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $c = Get-Content (Join-Path $env:RUNNER_TEMP 'lane.json') -Raw | ConvertFrom-Json
-          $json = @{ body = "code-wave started: build $env:ARG ($env:MODEL_ID) in ``$($c.CHECKOUT)`` on the Windows forge runner (win-compile). It queues behind any wave on that checkout and holds it until the finish line. $($c.RUN_URL)" } | ConvertTo-Json -Compress
+          $json = @{ body = "code-wave started: build $env:ARG ($env:EXECUTOR, $(if ($env:MODEL_ID) { $env:MODEL_ID } else { 'the CODEX_HOME config model' })) in ``$($c.CHECKOUT)`` on the Windows forge runner (win-compile). It queues behind any wave on that checkout and holds it until the finish line. $($c.RUN_URL)" } | ConvertTo-Json -Compress
           try { Invoke-RestMethod -Uri "$($c.API)/issues/$($c.LANE_ISSUE)/comments" -Method Post -Headers @{ Authorization = "token $env:FORGE_TOKEN" } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 30 | Out-Null }
           catch { throw "forge comment failed with the Actions token (stop-and-ask: no personal token substituted): $($_.Exception.Message)" }
           if ($env:HOOK) {
-            $d = @{ content = (([string][char]0x2192) + " [$($c.NAME)] Code (forge): build $env:ARG started on the Windows compile runner"); allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+            $d = @{ content = (([string][char]0x2192) + " [$($c.NAME)] Code (forge, $env:EXECUTOR): build $env:ARG started on the Windows compile runner"); allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
             try { Invoke-RestMethod -Uri $env:HOOK -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($d)) | Out-Null } catch { Write-Output 'warning: discord post failed' }
           }
           [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "held=true`n")
@@ -147,6 +164,7 @@ jobs:
           ARG: ${{ steps.parse.outputs.arg }}
           MODEL_ID: ${{ steps.parse.outputs.model }}
           NPM_BIN: ${{ steps.cli.outputs.bin }}
+          EXECUTOR: ${{ steps.parse.outputs.executor }}
           BASE: ${{ steps.parse.outputs.base }}
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
@@ -260,21 +278,66 @@ jobs:
               "Pushes go to the forge only, through tools\forge.ps1: push this branch with $fp push HEAD:refs/heads/$branch. When done: run the full test suite, push this branch, write claude/reports/<plan filename>, commit it here and push the branch again the same way, then open a DRAFT PR against main on the forge: write the body to a file and run $fp pr -Title '<title>' -BodyFile <file> -Head $branch (it adds the 'WIP: ' prefix, Gitea's draft marker, and prints PR_URL=<url>) - title from the plan's first heading; body: criteria met with evidence, not met and why, deviations, needs-Graham items; no Closes line, the lane issue stays open - and print the PR URL on the last line as PR_URL=<url>.",
               "Never git push to any GitHub remote, never gh pr create or any other gh write. If a stop-and-ask condition in the plan is hit, stop, commit what is sound, open the draft PR anyway with a '## Stopped' section naming the question, and print PR_URL. Never print a secret: FORGE_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in your environment are secrets - never echo, log or write them; only tools\forge.ps1 reads FORGE_TOKEN."
             ) -join ' '
+            if ($env:EXECUTOR -eq 'codex') {
+              # Codex CLI (no AGENTS.md in these repos): CLAUDE.md is its project instructions, only
+              # FORGE_TOKEN is in its env, and its shell is Windows PowerShell, not bash.
+              foreach ($rw in @(
+                  @("You are Claude Code running headless", "You are Codex CLI running headless"),
+                  @("There is nobody at the keyboard.", "There is nobody at the keyboard. Your shell commands run in Windows PowerShell, not bash."),
+                  @("Execute $env:ARG under CLAUDE.md's Execution role", "First read CLAUDE.md (this repo's project instructions; its Execution role governs this wave) and then $env:ARG. Execute $env:ARG under CLAUDE.md's Execution role"),
+                  @("FORGE_TOKEN and CLAUDE_CODE_OAUTH_TOKEN in your environment are secrets - never echo, log or write them", "FORGE_TOKEN in your environment is a secret - never echo, log or write it"))) {
+                if (-not $prompt.Contains($rw[0])) { Fail "codex prompt rewrite: '$($rw[0])' not in the prompt" }
+                $prompt = $prompt.Replace($rw[0], $rw[1])
+              }
+            }
             [IO.File]::WriteAllText((Join-Path $logs 'prompt.txt'), $prompt, (New-Object Text.UTF8Encoding $false))
+            if ($env:EXECUTOR -eq 'codex') {
+              # The runner user's own Windows ChatGPT login (USERPROFILE\.codex), never the WSL one
+              # (a \\wsl.localhost CODEX_HOME fails at exec start). The prompt on stdin as UTF-8
+              # (PowerShell 5.1 pipes ASCII otherwise); no Claude token in Codex's environment.
+              if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { Fail 'codex cli not installed for the runner user (npm install -g @openai/codex)' }
+              $env:CODEX_HOME = "$env:USERPROFILE\.codex"
+              $margs = @(); if ($env:MODEL_ID) { $margs = @('-m', $env:MODEL_ID) }
+              $tok = $env:CLAUDE_CODE_OAUTH_TOKEN; Remove-Item Env:CLAUDE_CODE_OAUTH_TOKEN -ErrorAction SilentlyContinue
+              $OutputEncoding = New-Object Text.UTF8Encoding $false
+              Write-Output "running codex ($(if ($env:MODEL_ID) { $env:MODEL_ID } else { 'config model' })) in $co on $branch"
+              $prompt | & codex exec --dangerously-bypass-approvals-and-sandbox -C $co @margs -o (Join-Path $logs 'codex-last.md') - 2>&1 |
+                ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $logs 'code.out.log') | Select-Object -Last 40
+              $rc = $LASTEXITCODE
+              $env:CLAUDE_CODE_OAUTH_TOKEN = $tok
+            } else {
             Write-Output "running claude ($env:MODEL_ID) in $co on $branch"
             & claude -p $prompt --model $env:MODEL_ID --dangerously-skip-permissions --output-format text 2>&1 |
               ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $logs 'code.out.log') | Select-Object -Last 40
             $rc = $LASTEXITCODE
+            }
             $out = Get-Content (Join-Path $logs 'code.out.log') -Raw -ErrorAction SilentlyContinue
             $pr = ''
             if ($out -match ('PR_URL=(' + [regex]::Escape($c.FORGE) + '/\S+/pulls/\d+)')) { $pr = $Matches[1] }
+            # Codex: the PR only from its final message (codex-last.md, last match), never from a
+            # URL a command printed into the transcript.
+            if ($env:EXECUTOR -eq 'codex') {
+              $last = "$(Get-Content (Join-Path $logs 'codex-last.md') -Raw -ErrorAction SilentlyContinue)"
+              $pm = @([regex]::Matches($last, 'PR_URL=(' + [regex]::Escape($c.FORGE) + '/\S+/pulls/\d+)'))
+              $pr = if ($pm.Count) { $pm[$pm.Count - 1].Groups[1].Value } else { '' }
+            }
             [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "rc=$rc`npr=$pr`nlogs=$logs`n")
             # Adversarial read of the diff from WSL with the CI home's codex login.
+            if ($env:EXECUTOR -eq 'codex') {
+              # Claude reads Codex's change instead (no model reviews its own work), natively, read-only
+              # tools only; dontAsk pins the mode (the runner user's settings may default to bypass).
+              $env:FORGE_TOKEN = $null
+              $env:FORGE_DISPATCH_TOKEN = $null
+              $env:DISPATCH_TOKEN = $null
+              $txt = (& claude -p --setting-sources user 'Follow claude/review/codex-adversarial.md. The change is git diff main...HEAD.' --model claude-sonnet-5-5 --permission-mode dontAsk --allowedTools 'Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)' --output-format text 2>$null) -join "`n"
+              if (-not $txt.Trim()) { $txt = 'claude produced no output' }
+            } else {
             $drive = $co.Substring(0, 1).ToLower(); $win = "/mnt/$drive" + ($co.Substring(2) -replace '\\', '/')
             $outWsl = '/tmp/codex-check-' + $env:RUN_ID + '.md'
             $cmd = "cd '$win' && HOME=/home/gk1016/ci-home codex exec --sandbox read-only --ephemeral -o $outWsl 'Follow claude/review/codex-adversarial.md. The change is git diff main...HEAD.' >/dev/null 2>&1; cat $outWsl"
             $txt = (wsl.exe -e bash -lc $cmd 2>&1) -join "`n"
             if (-not $txt.Trim()) { $txt = 'codex produced no output' }
+            }
             [IO.File]::WriteAllText((Join-Path $logs 'codex-check.md'), $txt, (New-Object Text.UTF8Encoding $false))
             Write-Output ($txt.Substring(0, [Math]::Min(2000, $txt.Length)))
             if (-not $pr) { Fail "code finished (rc $rc) without a forge PR_URL line" }
@@ -290,6 +353,7 @@ jobs:
           PR: ${{ steps.code.outputs.pr }}
           O_CODE: ${{ steps.code.outcome }}
           O_CLI: ${{ steps.cli.outcome }}
+          EXECUTOR: ${{ steps.parse.outputs.executor }}
         run: |
           $ErrorActionPreference = 'Continue'
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -305,17 +369,18 @@ jobs:
           $at = if ($env:O_CLI -ne 'success') { 'claude cli' } else { 'code' }
           $tail = ''; if (Test-Path (Join-Path $logs 'code.out.log')) { $t = Get-Content (Join-Path $logs 'code.out.log') -Raw; if ($t.Length -gt 6000) { $t = $t.Substring($t.Length - 6000) }; $tail = Redact $t }
           $codex = ''; if (Test-Path (Join-Path $logs 'codex-check.md')) { $codex = Redact (Get-Content (Join-Path $logs 'codex-check.md') -Raw); if ($codex.Length -gt 8000) { $codex = $codex.Substring(0, 8000) + "`n...(truncated)" } }
-          if ($ok) { $head = "**code-wave build done**: $env:ARG -> $env:PR (draft on the forge)"; $disc = "Code (forge): PR ready for review - $env:PR" }
-          else { $head = "**code-wave build failed** at ${at}: $env:ARG$(if ($reason) { " - $(Redact $reason)" })"; $disc = "Look: forge code-wave build failed - $($c.RUN_URL)" }
+          if ($ok) { $head = "**code-wave build done** ($env:EXECUTOR): $env:ARG -> $env:PR (draft on the forge)"; $disc = "Code (forge): PR ready for review - $env:PR" }
+          else { $head = "**code-wave build failed** ($env:EXECUTOR) at ${at}: $env:ARG$(if ($reason) { " - $(Redact $reason)" })"; $disc = "Look: forge code-wave build failed - $($c.RUN_URL)" }
           $body = @($head, '', "Run: $($c.RUN_URL)")
-          if ($codex) { $body += @('', '## Codex check', $codex) }
+          $chk = if ($env:EXECUTOR -eq 'codex') { 'Claude check' } else { 'Codex check' }
+          if ($codex) { $body += @('', "## $chk", $codex) }
           if ($tail) { $body += @('', '<details><summary>Code transcript (tail)</summary>', '', '```', $tail, '```', '</details>') }
           $json = @{ body = ($body -join "`n") } | ConvertTo-Json -Compress
           $posted = $true
           try { Invoke-RestMethod -Uri "$($c.API)/issues/$($c.LANE_ISSUE)/comments" -Method Post -Headers @{ Authorization = "token $env:FORGE_TOKEN" } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 30 | Out-Null }
           catch { $posted = $false; Write-Output "finish comment failed: $($_.Exception.Message)" }
           if ($env:HOOK) {
-            $d = @{ content = (([string][char]0x2192) + " [$($c.NAME)] $disc"); allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+            $d = @{ content = (([string][char]0x2192) + " [$($c.NAME)] $disc ($env:EXECUTOR)"); allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
             try { Invoke-RestMethod -Uri $env:HOOK -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($d)) | Out-Null } catch { Write-Output 'warning: discord post failed' }
           }
           if (-not $posted) { throw 'finish comment not posted' }
