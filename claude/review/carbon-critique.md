@@ -16,7 +16,8 @@ Critique the plan against the repository **as it is**, on these points only:
 3. **The missed twin.** TODO-TWIN. Name any behaviour the plan changes on one
    side without saying what happens on the other.
 4. **Risk to standing rules.** Anything in the plan that would break a rule in
-   `CLAUDE.md`: the three-file stop line, release only on instruction, no
+   `CLAUDE.md`: the Scope rule (the plan is the scope; there is no file-count
+   limit), release only on instruction, no
    direct SQL on prod, EVO-X2 as sole build host, one commit per criterion,
    evidence screenshots.
 

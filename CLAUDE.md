@@ -7,7 +7,8 @@ x2-win-compile); toolchain in `doc/fork-notes.md`, Toolchain (Windows).
 ## Standing workflow
 
 1. `ISSUES.md` at the repo root is the permanent ledger. Every session touching the
-   app starts by reading it. Append new findings; never re-file. Closed items stay
+   app starts with it: search it for the areas the work touches; no need to read
+   closed items. Append new findings; never re-file. Closed items stay
    closed, with their evidence screenshot name.
 2. End-to-end passes are two-phase. Survey: build with `cmake --preset edworld-release && cmake --build build/edworld-release`
    (MSVC_ROOT=C:\winsysroot, C:\tools\llvm\bin on PATH), run the verify pass with
@@ -21,12 +22,15 @@ x2-win-compile); toolchain in `doc/fork-notes.md`, Toolchain (Windows).
 5. Releases only on explicit instruction. Path: none yet.
 6. EVO-X2 is the sole build host for Windows and Linux; studio.local builds iOS
    only. devmachine02 is the game machine only, never builds.
-7. Fixes to working code: a fix touching more than three files, or changing
-   behavior that cannot be verified on screen or by test: stop and ask.
-   New builds are exempt: a brand-new project, or a plan that adds a new module
-   or feature, creates as many files as clean structure needs (split by
-   responsibility; never cram code into one file to stay under a count). Its
-   bound is the plan's Likely files, not three.
+7. Scope. The plan is the scope; without a plan, the request is. Change every file
+   the work needs, tests included. There is no file-count limit. In the report, list
+   any file you changed outside the plan's Likely files, and why. Split new code by
+   responsibility.
+   Stop and ask only when the work would go beyond what was asked, can't be undone
+   (deleting or rewriting stored user data, production, a release), or hits a stop
+   condition in the plan.
+   If you can't verify a behaviour on screen or by test, build it, mark it
+   "not verified" and name the check Graham needs to do. Never report it as met.
 8. Production engine data is changed only through the engine's API endpoints.
    No direct SQL against the prod database without an explicit instruction
    naming the statement.
@@ -40,11 +44,12 @@ When told "Execute claude/plans/<file>":
    plan — what you'll change, in what order, how each acceptance criterion gets
    verified. If anything in the plan contradicts the code as it actually is, say so
    here, before touching anything.
-3. Execute. Smallest change per criterion. Build, run, reproduce, verify on screen or
+3. Execute. Fix the root cause, not the symptom, and don't refactor code the criterion
+   doesn't need. Build, run, reproduce, verify on screen or
    by test. One commit per criterion, message referencing the plan filename.
-4. Halt on any stop-and-ask condition, or if a fix to existing code would touch
-   more than three files (new builds: rule 7), or if a criterion can't be verified
-   unattended. Ask; do not guess.
+4. If the Scope rule says stop, stop that criterion only. Finish every criterion that
+   doesn't depend on the answer, then put the question under `## Stopped` in the report
+   and PR.
 5. On completion: run the full suite, push the repo, then write
    claude/reports/<same filename as the plan>.md with: criteria met (with evidence
    screenshot names), criteria not met and why, deviations from the plan and why, new
@@ -80,8 +85,8 @@ When you run as claude-code-action (`.github/workflows/claude.yml`, triggered by
    runs there; it has a GPU (render_test draws on it), but test_app writes Saved Games (ISSUES W0-1). The stack's build workflow checks
    the PR and its verify workflow runs the screen pass and marks it ready; list
    only click-driven checks as needs-Graham. That alone is not a block.
-6. Blocked otherwise (a stop-and-ask condition, an ambiguous criterion): comment
-   the question on the issue, add label `needs-graham` (`gh issue edit <n>
+6. Blocked otherwise (a stop-and-ask condition, an ambiguous criterion): finish the
+   criteria that don't depend on the answer, then comment the question on the issue, add label `needs-graham` (`gh issue edit <n>
    --add-label needs-graham`), then stop. The comment goes first and the label
    second: notify-graham sends Discord the labeler's newest comment.
 7. No release, no prod, no engine data. Never print a secret.
