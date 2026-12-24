@@ -201,7 +201,14 @@ strong one now: `aurora_activity = 7` and `aurora_field = 1` (test settings, [se
 ## Weather menu
 
 `F10` (`menu_key` in the ini) opens a menu over the picture, on the left of the part where the game lays its HUD, and
-closes it again. It changes the weather at once, without a new start of the game:
+closes it again. It changes the weather at once, without a new start of the game.
+
+Under its title one line says what WEATHERDECK found: `Atmosphere: SulphurDioxide · radius 2892 km · clouds: volume ·
+thin haze`. The atmosphere's kind as read off the game, its planet's radius, which clouds were drawn for the picture
+in the last 2 s (`volume`: the clouds with depth; `flat`: the flat layer, `clouds_volume = 0` or the volume could not be
+made; `none`: no clouds drawn, e.g. far from a planet or `clouds = 0`) and the kind's class by how opaque its clouds are:
+`thin haze` (SulphurDioxide, Argon, Neon, Helium, Ammonia: a haze, never the thick showcase clouds), `cloud` or `dense
+cloud` (Water, Methane, Oxygen and the rich kinds); `not classified yet` before the kind is read. The lines:
 
 - **Up/Down** pick a line; **Left/Right** change it, **Shift** with them in larger steps; a switch flips.
 - **Preset**: Left/Right pick one, **Enter** applies it. `Physical` is edworld's defaults, `Clear` no clouds of the
@@ -221,7 +228,10 @@ closes it again. It changes the weather at once, without a new start of the game
   `dust` ([settings.md](settings.md)), each with its value and its range; a value changed since the menu opened is
   yellow, and a value that is not the `Physical` preset's has a `*` after it (W4). Precipitation shows its name
   (Physical, None, Snow, Rain), and so does Lightning (None, Storms, Thick cloud, Frequent). The menu's box is opaque
-  (W4: it no longer flickers where the game draws its HUD more than once a frame). In a picture too low for every line the lines scroll with the one picked, `^ n more` and `v n more` saying
+  (W4), and while it is open it is drawn again after each of the game's later draws to the screen in a frame (W5), so
+  whatever the game draws there afterwards does not cover it. While it is open the log has a `menu draw 5s:` line every
+  5 s (the frames, the game's draws to the screen and the menu's draws per frame); if the menu still flickers, that line
+  is what to send. In a picture too low for every line the lines scroll with the one picked, `^ n more` and `v n more` saying
   what is hidden; the keys' help stays at the bottom. **Enter** flips a switch's line.
 
 ### Overrides (not physical)
@@ -250,10 +260,15 @@ takes F7, F8 and NumLock). `menu = 0` turns the menu off; nothing is read then. 
 
 ## Check that it works
 
-edworld's name and version stand small and grey in the screen's bottom right corner (`build_info` moves it); in a
-picture wider than 16:9 (a wide window, several monitors) in the corner of its middle 16:9 part, where the game lays
-its HUD - with three 16:9 monitors, on the middle one. The log's `build_info:` line says where it went. Without them edworld
-is not running, or found no picture to draw into (`build_info: no swap chain's back buffer ...`). With edupscale or
+`WEATHERDECK` and its version (`WEATHERDECK 0.1.0-1234abc`: the `VERSION` file's number, and the build's commit
+unless it was built from a tagged release) stand small and grey in the screen's bottom right corner (`build_info` moves
+it); in a picture wider than 16:9 (a wide window, several monitors) in the corner of its middle 16:9 part, where the
+game lays its HUD - with three 16:9 monitors, on the middle one. The log's first line says the same with upstream
+edworld's version beside it (`WEATHERDECK 0.1.0-1234abc (edworld v1.3.0-beta.1-70-g1234abc), read-only d3d11
+observer`); the dll, the ini and the log keep edworld's names. The log's `build_info:` line says where the corner text
+went. Without it edworld is not running, or found no picture to draw into (`build_info: no swap chain's back buffer
+...`). `build_info = 0` hides the corner text; it is read at the start, so restart the game after changing it. The
+weather menu still opens and works with it hidden. With edupscale or
 edwide_screen loaded too, a line for each stands next to edworld's (above it at a bottom corner, below at a top one): its
 version and what it does now (edupscale's technique, edwide_screen's wings), so you see they run.
 

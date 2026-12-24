@@ -103,6 +103,33 @@ noise shift (`clouds_noise_time`). Whether the fixed distances show as bands whe
 that size; the checkerboard ground behind them compresses poorly. If the repository's size matters, they could move to
 a smaller size or out of the references. Found 2026-12-04 in the W4 wave.
 
+**W5-1 (MED, needs Graham's flight)** The menu flicker's fix (W5 criterion 2: the menu drawn again after every game draw
+to the back buffer that edworld's hooks see) is proved only by the `menu draw 5s:` lines of a flight with the menu open.
+The W5 plan reads "J > 0 with this fix" as ED-UP writing after us; J cannot see ED-UP: a plugin below edworld in the
+chain issues its draws to the real d3d11, past these hooks, and every hooked draw kind now redraws, so J counts only
+frames where a redraw was skipped (no kept draw data yet, a back buffer of another size). The residue to look for is a
+flicker with J = 0 (doc/fork-notes.md, Weather menu redraw and flicker). Found 2026-12-04 in the W5 wave by reading.
+
+**W5-2 (OBS)** Cost of the menu's redraw while it is open: one redraw is 0.42 ms GPU at 7680x2160 (Graham's picture,
+`half target 3840x1080 for a picture of 7680x2160`) and 0.06 ms at 1920x1080 on the AMD 8060S, CPU 0.02 ms plus the
+state save and restore; a frame pays that for each game draw to the back buffer after the label's point (the `menu draw
+5s:` line's back-buffer median minus one), not known until a flight. Menu closed: no draw; one call returning false per
+indexed or indirect draw. Found 2026-12-04 in the W5 wave (`render_test --bench`).
+
+**W5-3 (LOW)** `src/runtime.h` has a 0x08 (backspace) byte in a doc comment where `///\brief` was meant (from the W4
+commit acfb598, the `dust_tint` comment); the compiler reads it as comment text. W5 made the same slip in
+`test/render_test.cc` and a NUL in `src/hooks.cc` (edit scripts through a shell that ate one backslash level), both fixed
+before push. One byte to fix in runtime.h when that file is next touched. Found 2026-12-04 in the W5 wave by a scan of
+the sources for control bytes.
+
+**W5-4 (OBS)** Rain's streaks stay whole inside their cell (1.6 x 1.6 x 4 m): flying forward at 200 m/s a streak is at
+most 1.44 m long (the cell's width along the way), which reads as rain in `so2_thunder_rain_air_moving.png` but is
+shorter than the 8 m a 0.04 s blur would give. The 12 fixed distances (W4-4) remain. Found 2026-12-04 in the W5 wave.
+
+**W5-5 (OBS)** The menu's `Atmosphere:` line keeps the kind and radius of the last clouds drawn for the picture; far from
+a planet it reads `clouds: none` with that planet's kind still named (the kind is read with the clouds' draw). Found
+2026-12-04 in the W5 wave by design.
+
 ### CLOSED
 
 **W1-3 (MED)** tools/test.sh has no way to leave test_app out, so in a lane that forbids writes outside the checkout

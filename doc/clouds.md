@@ -295,6 +295,16 @@ across, from the floor to the ground, streaked and falling at 12 m/s, a grey dar
 is behind every 600 m at a shaft's middle), up to 40 km away, before the clouds from under the floor and behind them
 from over it.
 
+W5 (rain that reads as rain): the streaks are cells of 1.6 x 1.6 x 4 m (fewer and farther apart near you than the
+snow's 0.8 m cells), each streak at least 36 times as long as it is wide, whole inside its cell (no cut ends), along the
+drop's way against you: vertical when you stand still, slanted by the wind and by your own way, and running out from the
+middle of the view when you fly into the rain (the ray's nearest approach to the streak's line, not the point at the
+drop's distance, which left a dot). They are a neutral grey-blue, not the clouds' tint, laid over what is behind by at
+most 0.55: lighter than a dark ground, no brighter than a bright sky. They fade out from 40 m to 150 m, where the haze
+(grey-blue too, as bright as before) and the shafts carry the rain on. At half size (the game's) they are at least 0.75
+of a half-size pixel wide, which after the upscale is about 1.9 pixels wider than at full size. Measured by render_test
+with the eye still: 21x as long as they are wide on the screen.
+
 **`fog`** (0..1) and **`fog_height_m`** (10..5000, 300 by default): a ground fog on any planet whose kind is known,
 thick at the ground (`1`: 1 km to see) and e times thinner each `fog_height_m` up, over the ground under you (on foot,
 or `Status.json`'s altitude over the ground in a craft; else the planet's mean radius). It lies over the way to the

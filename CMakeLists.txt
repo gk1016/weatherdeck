@@ -114,6 +114,16 @@ foreach(variant edworld edworld_eht)
   add_dependencies(${variant} edworld_generated)
 endforeach()
 edplugin_common_version(EDWORLD_VERSION edworld_version.h edworld edworld_eht)
+# WEATHERDECK (W5): our own name's version from VERSION and git, at each build (cmake/weatherdeck_version.cmake);
+# EDWORLD_VERSION above stays the dll's version resource
+add_custom_target(weatherdeck_version
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${gen}/weatherdeck_version.h
+          -P ${CMAKE_SOURCE_DIR}/cmake/weatherdeck_version.cmake
+  BYPRODUCTS "${gen}/weatherdeck_version.h"
+  COMMENT "weatherdeck_version"
+  VERBATIM)
+add_dependencies(edworld weatherdeck_version)
+add_dependencies(edworld_eht weatherdeck_version)
 edplugin_common_pin(edworld edworld_eht)
 
 option(EDWORLD_TESTS "build the smoke test's programs (tools/test.sh runs them under wine)" ON)

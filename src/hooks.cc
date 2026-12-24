@@ -29,6 +29,7 @@
 #include "precipitation.h"
 #include "snow.h"
 #include "shader_catalog.h"
+#include "weather_menu.h"
 
 #include <edplugin_common/dxgi/device_removed.h>
 
@@ -2900,6 +2901,19 @@ namespace edworld
         return;
       ++own_depth;
       (void)build_info_guard.run([&] { build_info_after(ctx, device); },
+                                 [](edplugin_common::fault_t const &) noexcept { creating_own = false; });
+      --own_depth;
+      }
+
+    // W5: the weather menu's count of the game's draws to the back buffer after an indexed or indirect draw (the
+    // non-indexed ones reach build_info_after); nothing while the menu is closed
+    auto guarded_menu_after(ID3D11DeviceContext * ctx) noexcept -> void
+      {
+      if(not weather_menu_open() or ctx != immediate.load(std::memory_order_relaxed)
+         or (hooks_off() and chain_refusal()[0] == '\0') or build_info_guard.broken())
+        return;
+      ++own_depth;
+      (void)build_info_guard.run([&] { menu_after_draw(ctx); },
                                  [](edplugin_common::fault_t const &) noexcept { creating_own = false; });
       --own_depth;
       }
@@ -5800,6 +5814,11 @@ namespace edworld
       if(volume)
         draw_volume(ctx, live, object_b, frame_b, index_count, instance_count, start_index, base_vertex, start_instance);
       stop_clouds_timing(ctx, timing);
+      // W5 criterion 4: what the weather menu's header says was drawn for the picture (not the small reflections' target)
+      if(object and frame and port.Width >= 1024.f)
+        weather_menu_note_atmosphere(static_cast<atmosphere_kind_e>(atmo_kind.load(std::memory_order_relaxed)),
+                                     atmo_kind_radius.load(std::memory_order_relaxed), volume ? menu_clouds_e::volume : menu_clouds_e::flat,
+                                     GetTickCount64());
       if(not volume and object and frame)
         {
         orig_vs_set_shader(ctx, clouds.vs, nullptr, 0);
@@ -5889,6 +5908,7 @@ namespace edworld
         guarded_full_after(self);
       if(watched)
         guarded_after(self, index_count, start_index, base_vertex, 0);
+      guarded_menu_after(self);
       note_draw_end(self);
       }
 
@@ -5980,6 +6000,7 @@ namespace edworld
         guarded_full_after(self);
       if(watched)
         guarded_after(self, index_count, start_index, base_vertex, start_instance);
+      guarded_menu_after(self);
       note_draw_end(self);
       }
 
@@ -6024,6 +6045,8 @@ namespace edworld
       if(census_on.load(std::memory_order_relaxed))
         census_add(census_indirect);
       orig_draw_indexed_instanced_indirect(self, args, offset);
+      if(own_depth == 0)
+        guarded_menu_after(self);
       }
 
     void STDMETHODCALLTYPE hook_draw_instanced_indirect(ID3D11DeviceContext * self, ID3D11Buffer * args, UINT offset)
@@ -6031,6 +6054,8 @@ namespace edworld
       if(census_on.load(std::memory_order_relaxed))
         census_add(census_indirect);
       orig_draw_instanced_indirect(self, args, offset);
+      if(own_depth == 0)
+        guarded_menu_after(self);
       }
 
     void STDMETHODCALLTYPE hook_execute_command_list(ID3D11DeviceContext * self, ID3D11CommandList * list, BOOL restore)

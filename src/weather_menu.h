@@ -4,6 +4,7 @@
 // render thread while the game's window is in front: no hook of the window or of Present (doc/fork-notes.md).
 #pragma once
 
+#include "menu_atmosphere.h"
 #include "runtime.h"
 #include "weather_presets.h"
 
@@ -279,4 +280,11 @@ namespace edworld
   ///\brief the open menu into `dl` (the frame of build_info_after), its text `size` pixels high, left in the HUD's part
   /// of the width x height picture; nothing while it is closed. Under the menu's own guard, as weather_menu_input
   auto weather_menu_draw(ImDrawList * dl, ImFont * font, float size, std::uint32_t width, std::uint32_t height) noexcept -> void;
+  ///\brief (W5) at the clouds' draw for the picture (hooks.cc, render thread): the kind and its planet's radius the clouds
+  /// are drawn for and which clouds (the volume or the flat layer), at `now_ms` (GetTickCount64)
+  auto weather_menu_note_atmosphere(atmosphere_kind_e kind, float radius_m, menu_clouds_e clouds, std::uint64_t now_ms) noexcept -> void;
+  ///\brief (W5) what the menu's header shows at `now_ms`: the last noted kind and radius; the clouds drawn within the last
+  /// 2 s (the volume before the flat layer), none when neither was
+  [[nodiscard]]
+  auto weather_menu_atmosphere(std::uint64_t now_ms) noexcept -> menu_atmosphere_t;
   }  // namespace edworld

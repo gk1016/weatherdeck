@@ -34,6 +34,9 @@
 #include "panel_math.h"
 #include "pad_text_read.h"
 #include "weather_menu.h"
+#include "menu_draw_count.h"
+#include "weatherdeck_name.h"
+#include "weatherdeck_version.h"
 
 #include <imgui.h>
 #include <backends/imgui_impl_dx11.h>
@@ -2984,7 +2987,7 @@ namespace edworld
         yi += ground_text(dl, x0, yi, size, info, "no position in Status.json");
       format_into(line, "dest {} {:.30}", f.destination_body, f.destination_name);
       yi += ground_text(dl, x0, yi, size, info, line);
-      format_into(line, "lag {} fr {}", static_cast<unsigned long long>(cs.lag), EDWORLD_VERSION);
+      format_into(line, "lag {} fr {}", static_cast<unsigned long long>(cs.lag), WEATHERDECK_VERSION);
       yi += ground_text(dl, x0, yi, size, info, line);
       }
     ImGui::Render();
@@ -3682,38 +3685,74 @@ namespace edworld
       targets_seen[target_seen_next++ % std::size(targets_seen)] = target_seen_t{tex, d.Width, d.Height, d.Format, back};
       return back;
       }
-    }  // namespace
 
-  auto build_info_after(ID3D11DeviceContext * ctx, ID3D11Device * device) -> void
-    {
-    settings_t const & s{start_fields()};
-    if(s.build_info == 0 and s.menu == 0)
-      return;
-    LONGLONG const now{qpc()};
-    static LONGLONG const frequency{[]() noexcept
-                                      {
-                                        LARGE_INTEGER q{};
-                                        QueryPerformanceFrequency(&q);
-                                        return q.QuadPart ? q.QuadPart : 1;
-                                      }()};
-    LARGE_INTEGER f{};
-    f.QuadPart = frequency;
-    if(build_info_first_qpc == 0)
-      build_info_first_qpc = now;
-    ID3D11RenderTargetView * rtv{};
-    ctx->OMGetRenderTargets(1, &rtv, nullptr);
-    if(not rtv)
-      return;
-    // the target as at the last call: its texture's description and whether it is the back buffer kept (D7,
-    // 2026-11-18: GetResource, GetType, QueryInterface and GetDesc on each draw before)
-    static ID3D11RenderTargetView * last_rtv{};
-    static D3D11_TEXTURE2D_DESC last_desc{};
-    static bool last_back{};
-    static bool last_texture{};
-    static LONGLONG last_look{};
-    // looked at again each second too: a view made again at a freed one's address (a resize) is not taken for the old
-    if(rtv != last_rtv or now - last_look > frequency)
+    auto qpc_frequency() noexcept -> LONGLONG
       {
+      static LONGLONG const frequency{[]() noexcept
+                                        {
+                                          LARGE_INTEGER q{};
+                                          QueryPerformanceFrequency(&q);
+                                          return q.QuadPart ? q.QuadPart : 1;
+                                        }()};
+      return frequency;
+      }
+
+    // the target as at the last call: its texture's description and whether it is the back buffer kept (D7,
+    // 2026-11-18: GetResource, GetType, QueryInterface and GetDesc on each draw before); shared by build_info_after and
+    // menu_after_draw (W5)
+    ID3D11RenderTargetView * last_rtv{};
+    D3D11_TEXTURE2D_DESC last_desc{};
+    bool last_back{};
+    bool last_texture{};
+    LONGLONG last_look{};
+
+    // W5 criterion 1: the menu's draws counted a frame while it is open (menu_draw_count.h), a log line every 5 s
+    menu_draw_count_t menu_draws{};
+    LONGLONG menu_span_qpc{};
+
+    // W5 criterion 2: the menu's draw data, built once a frame at the label's point (ImGui's foreground list, drawn after
+    // the label's background list as before), its buffers then swapped into a list of edworld's own and drawn again
+    // after each later game draw to the back buffer while the menu is open: whatever the game draws there afterwards
+    // is covered again. The box is opaque, so a repeat over itself changes nothing but the text's soft edges (W4)
+    ImDrawList * menu_kept_list{};
+    ImDrawData menu_kept_data{};
+    ImGuiContext * menu_kept_imgui{};  ///< the context (and so the font's texture) the kept data was made in
+    bool menu_kept{};
+
+    ///\brief the menu's draw data of the frame just rendered kept (the foreground list's buffers taken, no copy; ImGui's
+    /// next NewFrame clears what it gets back)
+    auto keep_menu(float width, float height) -> void
+      {
+      ImDrawList * const fg{ImGui::GetForegroundDrawList()};
+      if(not menu_kept_list)
+        menu_kept_list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
+      menu_kept_list->CmdBuffer.swap(fg->CmdBuffer);
+      menu_kept_list->IdxBuffer.swap(fg->IdxBuffer);
+      menu_kept_list->VtxBuffer.swap(fg->VtxBuffer);
+      menu_kept_list->Flags = fg->Flags;
+      menu_kept_data.Clear();
+      menu_kept_data.Valid = true;
+      menu_kept_data.CmdLists.push_back(menu_kept_list);
+      menu_kept_data.CmdListsCount = 1;
+      menu_kept_data.TotalVtxCount = menu_kept_list->VtxBuffer.Size;
+      menu_kept_data.TotalIdxCount = menu_kept_list->IdxBuffer.Size;
+      menu_kept_data.DisplayPos = ImVec2{0.f, 0.f};
+      menu_kept_data.DisplaySize = ImVec2{width, height};
+      menu_kept_data.FramebufferScale = ImVec2{1.f, 1.f};
+      menu_kept_imgui = ImGui::GetCurrentContext();
+      menu_kept = true;
+      }
+
+    ///\brief target 0 as bound (its view held in `rtv`, null without one) into last_*: looked at again when the view
+    /// changes and each second
+    auto look_at_target(ID3D11DeviceContext * ctx, LONGLONG now, ID3D11RenderTargetView *& rtv) -> void
+      {
+      ctx->OMGetRenderTargets(1, &rtv, nullptr);
+      if(not rtv)
+        return;
+      // looked at again each second too: a view made again at a freed one's address (a resize) is not taken for the old
+      if(rtv == last_rtv and now - last_look <= qpc_frequency())
+        return;
       last_rtv = rtv;
       last_look = now;
       last_texture = false;
@@ -3737,6 +3776,42 @@ namespace edworld
         tex->Release();
         }
       }
+
+    ///\brief (W5 criterion 2) after a game's draw to the back buffer `rtv` (last_desc) while the menu is open: the menu
+    /// drawn again from its kept draw data, when that was made for a target of this size in the context in use
+    auto menu_redraw(ID3D11DeviceContext * ctx, ID3D11RenderTargetView * rtv) -> void
+      {
+      if(not menu_kept or not r.imgui or menu_kept_imgui != r.imgui
+         or menu_kept_data.DisplaySize.x != static_cast<float>(last_desc.Width)
+         or menu_kept_data.DisplaySize.y != static_cast<float>(last_desc.Height))
+        return;
+      ImGui::SetCurrentContext(r.imgui);
+      {
+      state_scope_t const kept{ctx};
+      ctx->OMSetRenderTargets(1, &rtv, nullptr);
+      ctx->PSSetShaderResources(1, 1, &r.white);
+      ctx->PSSetConstantBuffers(0, 1, &r.white_gate);
+      ImGui_ImplDX11_RenderDrawData(&menu_kept_data);
+      }
+      menu_draws.menu_draw();
+      }
+    }  // namespace
+
+  auto build_info_after(ID3D11DeviceContext * ctx, ID3D11Device * device) -> void
+    {
+    settings_t const & s{start_fields()};
+    if(s.build_info == 0 and s.menu == 0)
+      return;
+    LONGLONG const now{qpc()};
+    LONGLONG const frequency{qpc_frequency()};
+    LARGE_INTEGER f{};
+    f.QuadPart = frequency;
+    if(build_info_first_qpc == 0)
+      build_info_first_qpc = now;
+    ID3D11RenderTargetView * rtv{};
+    look_at_target(ctx, now, rtv);
+    if(not rtv)
+      return;
     if(not last_texture)
       {
       rtv->Release();
@@ -3764,23 +3839,50 @@ namespace edworld
     // back buffer counts twice
     if(s.menu != 0)
       {
+      bool new_frame{};
       if(menu_other_since or (now - menu_frame_qpc) * 1000 / f.QuadPart >= 4)
         {
         ++menu_frame;
         menu_other_since = false;
         menu_frame_qpc = now;
+        new_frame = true;
         }
       weather_menu_input(menu_frame, GetTickCount64());
+      // W5 criterion 1: counted while the menu is open, by the same frames; the span's line every 5 s
+      if(not weather_menu_open())
+        menu_draws.reset();
+      else
+        {
+        if(new_frame or not menu_draws.in_frame)
+          {
+          bool const began{menu_draws.in_frame};
+          menu_draws.frame();
+          if(not began)
+            menu_span_qpc = now;
+          else if(now - menu_span_qpc >= 5 * frequency)
+            {
+            log_line("{}", menu_draw_line(menu_draws));
+            menu_draws.new_span();
+            menu_span_qpc = now;
+            }
+          }
+        menu_draws.back_draw();
+        }
       }
     // once a frame: the frame's first draw to the back buffer comes after draws to other targets; a frame with none of
     // those still gets the text a few milliseconds after the last
     if(not other_target_since and (now - build_info_drawn_qpc) * 1000 / f.QuadPart < 4)
       {
+      // W5 criterion 2: a later draw of the frame to the back buffer: the menu over it again (the label keeps its gate)
+      if(menu_kept and s.menu != 0 and weather_menu_open())
+        menu_redraw(ctx, rtv);
       rtv->Release();
       return;
       }
     // with no version's line and the menu closed nothing is drawn
     bool const menu{weather_menu_open()};
+    if(not menu)
+      menu_kept = false;
     if(s.build_info == 0 and not menu)
       {
       rtv->Release();
@@ -3796,13 +3898,11 @@ namespace edworld
     other_target_since = false;
     build_info_drawn_qpc = now;
 
-    // edworld's line, then the other plugins' that say theirs (an export <name>_build_info(char *, int) -> its length):
-    // their version and mode, so a player sees that they run (edupscale leaves no blur to tell it by, 2026-11-19)
+    // our line (W5: WEATHERDECK and its version, weatherdeck_name.h), then the other plugins' that say theirs (an export
+    // <name>_build_info(char *, int) -> its length): their version and mode, so a player sees that they run (edupscale
+    // leaves no blur to tell it by, 2026-11-19)
     char lines[3][96]{};
-    if(char const * const refused{chain_refusal()}; refused[0])
-      format_into(lines[0], "edworld {} off: 3Dmigoto before it ({})", EDWORLD_VERSION, refused);
-    else
-      format_into(lines[0], "edworld {}", EDWORLD_VERSION);
+    weatherdeck_corner_text(lines[0], WEATHERDECK_VERSION, chain_refusal());
     std::uint32_t count{1};
     using build_info_fn = int (*)(char *, int);
     for(auto const [module, name]: {std::pair{L"edupscale.dll", "edupscale_build_info"}, std::pair{L"edwide_screen.dll", "edwide_screen_build_info"}})
@@ -3839,9 +3939,10 @@ namespace edworld
       dl->AddText(r.font, size, ImVec2{li.x + 1.f, li.y + 1.f}, IM_COL32(0, 0, 0, 200), lines[i]);
       dl->AddText(r.font, size, ImVec2{li.x, li.y}, im_colour(0x9aa0a6u), lines[i]);
       }
-    // the weather menu in the same frame, at the same text size
+    // the weather menu in the same frame, at the same text size; W5: in the foreground list (drawn after the label's, as
+    // in one list before), kept below to be drawn again after the frame's later draws to the back buffer
     if(menu)
-      weather_menu_draw(dl, r.font, size, d.Width, d.Height);
+      weather_menu_draw(ImGui::GetForegroundDrawList(), r.font, size, d.Width, d.Height);
     ImGui::Render();
     {
     state_scope_t const kept{ctx};
@@ -3850,6 +3951,11 @@ namespace edworld
     ctx->PSSetConstantBuffers(0, 1, &r.white_gate);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     }
+    if(menu)
+      {
+      menu_draws.menu_draw();
+      keep_menu(sw, sh);
+      }
     rtv->Release();
     if(not told_build_info and s.build_info != 0)
       {
@@ -3868,5 +3974,22 @@ namespace edworld
       for(std::uint32_t i{1}; i < count; ++i)
         log_line("build_info: with \"{}\" (another plugin's)", lines[i]);
       }
+    }
+
+  auto menu_after_draw(ID3D11DeviceContext * ctx) -> void
+    {
+    if(start_fields().menu == 0 or not weather_menu_open())
+      return;
+    ID3D11RenderTargetView * rtv{};
+    look_at_target(ctx, qpc(), rtv);
+    if(not rtv)
+      return;
+    if(last_texture and last_back)
+      {
+      menu_draws.back_draw();
+      // W5 criterion 2: the menu over it again
+      menu_redraw(ctx, rtv);
+      }
+    rtv->Release();
     }
   }  // namespace edworld
